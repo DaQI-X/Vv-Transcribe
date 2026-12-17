@@ -278,20 +278,6 @@ input, textarea, [contenteditable="true"] { user-select: text; }
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
-/* 跟着档位名的「实验」标：抄 provider-badge 那一套着色，两档主题下都不用另写。
- * 它写的是这条功能本身的成色（打包版还没在 Intel/Windows 上端到端跑过），不是装饰 */
-.upload-tab__beta {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--brand-teal-light);
-  color: var(--brand-blue);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.6;
-}
-
 .upload-zone {
   position: relative;
   display: flex;

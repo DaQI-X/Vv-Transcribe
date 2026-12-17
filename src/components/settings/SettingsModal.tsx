@@ -1658,7 +1658,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 </select>
                 <span className="settings-form-hint">
                   {/* 整句写成一个模板字符串：JSX 里的换行会变成一个空格，落在中文标点后头特别显眼 */}
-                  {`本地这一档是实验功能：引擎二进制和模型都不在安装包里，要先在「设置 → 关于与更新 → 按需组件」里下载。引擎是「${ENGINE_BINARY_ROW_NAME}」那一行（${binaryManifestTag(localVoiceState?.binaryInManifest ?? null)}），模型那一行的名字就是下面「本地模型」里选中的那一档。切到这里不会立刻拉起引擎——第一次配音时才启动，那时第一次会多花几秒解包和读模型。`}
+                  {`本地这一档的引擎二进制和模型都不在安装包里，要先在「设置 → 关于与更新 → 按需组件」里下载。引擎是「${ENGINE_BINARY_ROW_NAME}」那一行（${binaryManifestTag(localVoiceState?.binaryInManifest ?? null)}），模型那一行的名字就是下面「本地模型」里选中的那一档。切到这里不会立刻拉起引擎——第一次配音时才启动，那时第一次会多花几秒解包和读模型。`}
                 </span>
               </div>
 

@@ -73,10 +73,6 @@ export function StudioTabs() {
       <button className="upload-tab" onClick={() => setTab('voice')}>
         <AudioLines size={14} />
         <span>字幕配音</span>
-        {/* 2026-10-28 拍板「离线配音随 1.0.6 发，界面挂实验标」。标打在 tab 而不是只打在本地档：
-            两条档共用同一条 ffmpeg 铺轴，而打包版在 Intel / Windows 上的端到端冒烟还没跑过
-            （#213、#235；离线那 108 条断言验的是那张图对两份随包二进制成立，不是应用跑通）。 */}
-        <span className="upload-tab__beta">实验</span>
       </button>
     </div>
   )
