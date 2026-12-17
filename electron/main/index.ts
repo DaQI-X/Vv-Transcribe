@@ -3,7 +3,7 @@
  * 负责创建应用窗口、注册 IPC 处理器、设置应用图标和名称
  * 应用启动时自动拉起 Python ASR 服务，退出时优雅关闭
  */
-import { app, BrowserWindow, nativeImage, powerSaveBlocker } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, powerSaveBlocker } from 'electron'
 import { join } from 'node:path'
 import { registerAllHandlers } from './ipc'
 import { ipcHandle } from './ipc/guard'
@@ -135,7 +135,6 @@ function createWindow() {
     title: '',
     titleBarStyle: 'hiddenInset',
     icon: nativeImage.createFromPath(ICON_PATH),
-    // autoHideMenuBar: true,
     webPreferences: {
       preload: join(MAIN_DIR, '../preload/index.js'),
       contextIsolation: true,
@@ -169,7 +168,14 @@ app.whenReady().then(async () => {
   const dockIcon = nativeImage.createFromPath(ICON_PATH)
   app.dock?.setIcon(dockIcon)
   app.setName(APP_NAME)
-  
+
+  // Windows / Linux 撤掉 Electron 的默认应用菜单：那条 File/Edit/View/Window 是界面自己那 40px
+  // 头部之外的第二套导航，而它带的 Ctrl+R / Ctrl+Shift+I 对使用者没有意义（开发态的 devtools 由
+  // createWindow 里的 openDevTools() 当场开，不靠这条菜单）。输入框的 Ctrl+C/V/X/Z 由 Chromium
+  // 自己处理，不挂在菜单上，所以撤了不影响编辑。macOS 保留：Cmd+Q 那套系统约定住在菜单里，
+  // 而那边本来就没有可见的菜单条。
+  if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+
   // 启用防息屏
   preventSleep()
 
