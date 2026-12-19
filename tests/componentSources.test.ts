@@ -10,9 +10,9 @@
  * 5. 换源不许把人留在原地——第二腿空着（镜像没同步过那个 tag）时，第一腿要能兜回来慢慢跑完。
  */
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as realSleep } from 'node:timers/promises'
 import { net } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,8 +21,10 @@ import {
   LAST_BUDGET,
   assetUrls,
   downloadToPart,
+  installComponent,
   stallReason,
 } from '../electron/main/services/componentService'
+import { ASR_MODEL_SOURCES, asrModelDir, asrModelRootDir } from '../electron/main/services/asrModelUpstream'
 
 type EntryArg = Parameters<typeof downloadToPart>[2]
 type TaskArg = Parameters<typeof downloadToPart>[3]
@@ -334,5 +336,112 @@ describe('stallReason 判死阈值', () => {
     expect(LAST_BUDGET.floorBytes).toBe(0)
     expect(LAST_BUDGET.idleMs).toBeGreaterThan(EARLY_BUDGET.idleMs)
     expect(LAST_BUDGET.hardMs).toBeGreaterThan(EARLY_BUDGET.hardMs)
+  })
+})
+
+/**
+ * 上游那条分支的逐文件补齐：一次 installComponent 不再等于「整档从网络重取」。
+ * 钉的是三件事，它们错了都不报错，只会白烧流量：
+ * 1. 盘上那一枚尺寸与指纹都对得上 → 一个请求都不发；且 promote 把旧目录改名进 .prev 再删之后，
+ *    那枚硬链接的内容必须还在落点里（删名字不动 inode，这一步是这套做法成立的前提）；
+ * 2. 尺寸对、内容不对 → 必须重取。`localWeightsComplete` 那把尺只看字节数，判不出这种坏，
+ *    所以补齐这一问不能只比尺寸就跳过；
+ * 3. 缺的那枚补完，整档是齐的（内容是唯一真相，落点树不留半个）。
+ *
+ * 为了让「盘上已有一枚对得上的货」造得出来，这里临时把 base 那四枚换成三枚小件、指纹现算，
+ * 跑完原样还回去。动的是对象的属性而不是对象本身——SPECS 里 `upstream: ASR_MODEL_SOURCES[tier]`
+ * 与 `fileUrls: asrModelFileUrls` 拿的都是同一个引用，换掉对象等于没换。
+ */
+describe('上游取件：缺哪枚补哪枚', () => {
+  const source = ASR_MODEL_SOURCES.base
+  const saved = { repo: source.repo, commit: source.commit, files: source.files }
+  const base = 'https://seed.test'
+  /** path → 那一枚该有的字节（指纹表按它现算，所以「对得上」是能造出来的） */
+  let parts: Record<string, Buffer> = {}
+  let called: string[] = []
+  const dir = () => asrModelDir('base')
+
+  const tableFor = (paths: string[]) =>
+    paths.map((path) => {
+      const buf = parts[path]
+      return { path, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') }
+    })
+
+  /** 只摆 `place` 点名的那几枚，其余留缺 */
+  async function tree(place: Record<string, Buffer>): Promise<void> {
+    await rm(dir(), { recursive: true, force: true })
+    for (const [path, buf] of Object.entries(place)) {
+      const abs = join(dir(), path)
+      await mkdir(dirname(abs), { recursive: true })
+      await writeFile(abs, buf)
+    }
+  }
+
+  beforeEach(() => {
+    parts = {
+      'config.json': Buffer.from('cfg-'.repeat(40)),
+      'weights/model.bin': Buffer.from('0123456789abcdef'.repeat(600)),
+      'vocabulary.txt': Buffer.from('词表'.repeat(300)),
+    }
+    source.repo = 'seed/whisper-base'
+    source.commit = 'a'.repeat(40)
+    source.files = tableFor(Object.keys(parts))
+    // 单腿候选：换源那几条已由上面的 describe 钉过，这里要的是「请求了几次、请求了谁」这笔账干净
+    process.env.VV_ASR_MODEL_BASE = base
+    called = []
+    vi.spyOn(net, 'fetch').mockImplementation(async (url) => {
+      const key = String(url).slice(`${base}/seed/whisper-base/resolve/${'a'.repeat(40)}/`.length)
+      called.push(key)
+      const buf = parts[key]
+      if (!buf) return responseOf(new Uint8Array(), { ok: false, status: 404 })
+      return responseOf(new Uint8Array(buf))
+    })
+  })
+
+  afterEach(async () => {
+    source.repo = saved.repo
+    source.commit = saved.commit
+    source.files = saved.files
+    delete process.env.VV_ASR_MODEL_BASE
+    await rm(asrModelRootDir(), { recursive: true, force: true })
+    vi.restoreAllMocks()
+  })
+
+  it('整档都在且指纹对得上：零次网络请求，装完内容一枚不少', async () => {
+    await tree(parts)
+    const res = await installComponent('asr-model-base')
+    expect(res.ok).toBe(true)
+    expect(called).toEqual([])
+    for (const path of Object.keys(parts)) {
+      expect(await readFile(join(dir(), path))).toEqual(parts[path])
+    }
+  })
+
+  it('缺一枚、另一枚尺寸对内容不对：只发那两枚的请求，好的一枚不动网络', async () => {
+    const broken = Buffer.from('f'.repeat(parts['vocabulary.txt'].length))
+    expect(broken.length).toBe(parts['vocabulary.txt'].length)
+    await tree({ 'config.json': parts['config.json'], 'vocabulary.txt': broken })
+
+    const res = await installComponent('asr-model-base')
+    expect(res.ok).toBe(true)
+    expect(called.sort()).toEqual(['vocabulary.txt', join('weights', 'model.bin')].sort())
+    expect(await readFile(join(dir(), 'vocabulary.txt'))).toEqual(parts['vocabulary.txt'])
+    expect(await readFile(join(dir(), 'config.json'))).toEqual(parts['config.json'])
+    expect(await readFile(join(dir(), 'weights', 'model.bin'))).toEqual(parts['weights/model.bin'])
+    // 补齐之后这一行回到「不用动手」，而不是停在「修复」——探针认的是四个文件都在且字节逐个相等
+    expect(res.state?.action).toBe('none')
+  })
+
+  it('尺寸就不对的那一枚不算「已有」：按缺处理重取', async () => {
+    const short = Buffer.from('cfg-'.repeat(39))
+    await tree({
+      'config.json': short,
+      'vocabulary.txt': parts['vocabulary.txt'],
+      'weights/model.bin': parts['weights/model.bin'],
+    })
+    const res = await installComponent('asr-model-base')
+    expect(res.ok).toBe(true)
+    expect(called).toEqual(['config.json'])
+    expect(await readFile(join(dir(), 'config.json'))).toEqual(parts['config.json'])
   })
 })

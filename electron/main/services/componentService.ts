@@ -23,16 +23,18 @@
  *    会装完再让引擎报缺文件，那时已经分不清是下载坏了还是引擎坏了。
  * 上游那一条比这四条更硬也更简单：路径与指纹都在代码里，网络回来的任何东西都没有过「写到哪」的权力；
  * 每个文件各自比一次 SHA2-256，全部点齐才把整个目录改名落地——没有「解出来的结构对不对」这个问题，
- * 因为根本不存在解包。
+ * 因为根本不存在解包。落点里已经躺着且**逐字节算过指纹相符**的那一枚不再取第二遍（`seedFromTarget`）：
+ * 缺一枚 2.3KB 的 `config.json` 原本要说「整档重下 147.9MB／486.2MB」，而对面是 hf-mirror 那台公益反代。
  *
  * 剩下的边界与 yt-dlp 那条一样：能写本仓库的人可以同时换掉清单和 Release 资产（同源自证，#182 记着）。
  */
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { chmod, copyFile, link, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { net } from 'electron'
 import { formatBytes } from '../../../src/utils/formatBytes'
+import { t, type MessageKey } from '../../../src/i18n/core'
 import { logger } from './logger'
 import { atomicWriteJson, componentsDir } from './userDataStore'
 import { ArchiveError, extractTarGz } from './componentArchive'
@@ -117,13 +119,13 @@ const HARD_TIMEOUT_MS = 45 * 60_000
 /** 进度节流：200ms 一次。37MB 分块回来有几百个回调，每个都推等于给 IPC 刷屏 */
 const PROGRESS_INTERVAL_MS = 200
 
-const NETWORK_HINT = '连不上组件清单（多为国内直连 GitHub 过慢或被拦所致），可开启网络加速后重试'
+const NETWORK_HINT: MessageKey = 'main.comp.networkHint'
 
 /**
  * 404 不该套进 NETWORK_HINT：那是「连不上」，而 404 是服务器把话答清楚了——这一版没有这份清单。
  * 挂加速再试还是 404，所以这一位还会让引擎那行收起下载按钮（见 manifestAbsent）。
  */
-const MANIFEST_ABSENT_HINT = '这一版还没有发布组件清单（404），本版没有对应的下载包'
+const MANIFEST_ABSENT_HINT: MessageKey = 'main.comp.manifestAbsent'
 
 /** binary＝落点是一个文件；archive＝落点是一个目录（解包来的，或逐文件取来的，见下面 upstream） */
 export type ComponentKind = 'binary' | 'archive'
@@ -183,8 +185,8 @@ interface ComponentSpec {
  * 就永远动不了这几个文件——那不是谨慎，是死路。
  */
 function busyReason(): string | null {
-  if (hasActiveTTSSynthesis()) return '有一批配音正在逐段合成，等它跑完（或先取消这一批）再动组件'
-  if (isLocalTtsEngineRunning()) return '本地配音引擎还在后台运行，先点「停止本地配音引擎」再动组件'
+  if (hasActiveTTSSynthesis()) return t('main.comp.busyTtsBatch')
+  if (isLocalTtsEngineRunning()) return t('main.comp.busyTtsEngine')
   return null
 }
 
@@ -196,7 +198,7 @@ function busyReason(): string | null {
  * transcribeJob 里，本模块引它会把 `transcribeJob → componentService` 的调用方向拐成环（#375 定的方向）。
  */
 function asrBusyReason(): string | null {
-  if (isLocalEngineRunning()) return '本地转写引擎还在后台运行，先点上面的「停止本地转写引擎」再动这一行'
+  if (isLocalEngineRunning()) return t('main.comp.busyAsrEngine')
   return null
 }
 
@@ -253,20 +255,28 @@ const MODEL_REQUIRED: Record<(typeof LOCAL_TTS_ENGINES)[number], string[]> = {
 const SPECS: ComponentSpec[] = [
   {
     id: 'vv-tts-server',
-    title: COMPONENT_ROW_TITLES.engineBinary,
+    get title() {
+      return COMPONENT_ROW_TITLES.engineBinary
+    },
     kind: 'binary',
     purpose: 'tts',
-    hint: '引擎二进制，三平台各一份，体积按平台差异较大',
+    get hint() {
+      return t('main.comp.hintEngine')
+    },
     manifestKey: PLATFORM_KEY,
     target: () => join(componentsDir(), 'vv-tts-server', PLATFORM_KEY(), engineBinaryName()),
     busy: busyReason,
   },
   {
     id: `tts-model-${LOCAL_TTS_ENGINES[0]}`,
-    title: COMPONENT_ROW_TITLES.models[LOCAL_TTS_ENGINES[0]].row,
+    get title() {
+      return COMPONENT_ROW_TITLES.models[LOCAL_TTS_ENGINES[0]].row
+    },
     kind: 'archive',
     purpose: 'tts',
-    hint: '中文配音模型，取自 HuggingFace 上游仓库里钉死的那个提交',
+    get hint() {
+      return t('main.comp.hintVits')
+    },
     upstream: UPSTREAM_MODEL_SOURCES[LOCAL_TTS_ENGINES[0]],
     target: () => join(modelRootDir(), LOCAL_TTS_ENGINES[0]),
     required: MODEL_REQUIRED[LOCAL_TTS_ENGINES[0]],
@@ -274,10 +284,14 @@ const SPECS: ComponentSpec[] = [
   },
   {
     id: `tts-model-${LOCAL_TTS_ENGINES[1]}`,
-    title: COMPONENT_ROW_TITLES.models[LOCAL_TTS_ENGINES[1]].row,
+    get title() {
+      return COMPONENT_ROW_TITLES.models[LOCAL_TTS_ENGINES[1]].row
+    },
     kind: 'archive',
     purpose: 'tts',
-    hint: '中英文配音模型，取自 HuggingFace 上游仓库里钉死的那个提交',
+    get hint() {
+      return t('main.comp.hintKokoro')
+    },
     // 与 VITS 同一套路：钉 commit + 逐文件 sha256，不碰清单。这份表 375 个文件、426,573,262 字节
     // （2026-10-29 本机逐个算的，其中 7 个 LFS 还实下过一遍），espeak-ng-data/ 那几百个文件全在里面。
     // 手工放的那份也认：落点与 sidecar 用的是同一个 modelRootDir()/<引擎 id>。
@@ -287,8 +301,8 @@ const SPECS: ComponentSpec[] = [
     busy: busyReason,
   },
   // 两档 Whisper 权重（#434）：走的是与配音模型完全相同的逐文件取件链——候选源、逐字节进度、
-  // .part 续传、SHA256、取消，一行都不重写。落点由 asrModelDir 说，引擎那边吃的是同一个函数
-  // （spawn 时下发 VV_ASR_MODEL_DIR），所以「下到哪儿」和「加载哪儿」不会分叉。
+  // SHA256、取消，一行都不重写；整档缺几枚就只补那几枚（见 seedFromTarget），落点由 asrModelDir 说，
+  // 引擎那边吃的是同一个函数（spawn 时下发 VV_ASR_MODEL_DIR），所以「下到哪儿」和「加载哪儿」不会分叉。
   //
   // 这里不给 required：那一位是「代码里的表 vs 引擎的必需清单」的对账口子（配音那两份来自
   // python-tts/main.py 的 ENGINES）。ASR 这边没有第二个来源——那四个文件是 faster-whisper 内部
@@ -297,16 +311,24 @@ const SPECS: ComponentSpec[] = [
   // 四个文件都在且字节逐个相等才算权重齐，不齐就不给引擎下发离线标志。
   ...LOCAL_MODEL_TIERS.map((tier) => ({
     id: `asr-model-${tier}`,
-    title: ASR_MODEL_ROW_TITLES[tier].title,
+    // title/hint 也必须走 getter：写成 `ASR_MODEL_ROW_TITLES[tier].title` 是在 import 那一刻取值，
+    // 而 SPECS 是模块级数组——切到英文后这两行仍然念中文（配音那三条同一个写法，见上面几行）
+    get title() {
+      return ASR_MODEL_ROW_TITLES[tier].title
+    },
     kind: 'archive' as const,
     purpose: 'asr' as const,
-    hint: ASR_MODEL_ROW_TITLES[tier].hint,
+    get hint() {
+      return ASR_MODEL_ROW_TITLES[tier].hint
+    },
     upstream: ASR_MODEL_SOURCES[tier],
     fileUrls: asrModelFileUrls,
     target: () => asrModelDir(tier),
     // 这两行的「已安装」不能只看 target()：老机器的权重住在引擎自己拉的 HF 缓存里（#439）
     probe: () => asrWeightState(tier),
-    probeOutside: '它在本地引擎自己的 HuggingFace 缓存目录里',
+    get probeOutside() {
+      return t('main.comp.probeOutsideHf')
+    },
     busy: asrBusyReason,
   })),
 ]
@@ -419,6 +441,26 @@ const inflight = new Map<string, { task: Task; run: Promise<ComponentResult> }>(
 class MissingAssetError extends Error {}
 
 /**
+ * 「清单那个地址回了个 HTTP 状态码」。带 status 是为了让 fetchManifest 不必从给人看的那句话里
+ * 正则抠状态码——那句 #256 之后要跟界面语言走，拿它当契约的话，英文档下「本版没有下载包」
+ * 这道闸门（#407）会静默失效，而它正是收起那颗必失败按钮的唯一凭据。
+ */
+class ManifestHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+/**
+ * 用户按了「取消下载」。以前队列里靠 `message === '已取消下载'` 认它，同样是「中文当契约」：
+ * 那句话翻成英文后取消会被记成一次失败的下载，尾巴那句「换源再试」就发给了一个刚点了取消的人。
+ */
+class CanceledError extends Error {}
+
+/**
  * 本轮会话内最近一次读到的清单原文。存在它的理由只有一个：让不联网的 listComponents
  * 也能把「清单上是几版、还要多大」继续报给界面——下载或删完之后刷新一次，
  * 那两位不该被洗成「还没查过」。它不代替点「检查清单」：那份缓存不能反映远端刚发布的新版。
@@ -506,7 +548,7 @@ async function diskBytes(target: string): Promise<number> {
 
 function specOf(id: string): ComponentSpec {
   const spec = SPEC_BY_ID.get(id)
-  if (!spec) throw new Error(`未知组件：${JSON.stringify(id)}`)
+  if (!spec) throw new Error(t('main.comp.unknownId', { id: JSON.stringify(id) }))
   return spec
 }
 
@@ -565,63 +607,63 @@ function entryFrom(raw: unknown, spec: ComponentSpec): AssetEntry {
   if (spec.upstream) return upstreamEntry(spec.upstream)
   const manifestKey = spec.manifestKey
   if (!manifestKey) {
-    throw new MissingAssetError(`${spec.title} 本版没有钉下载指纹，不能在应用内下载`)
+    throw new MissingAssetError(t('main.comp.noPinnedFingerprint', { title: spec.title }))
   }
   return pickEntry(raw, spec, manifestKey())
 }
 
 /** 网络回来的 JSON 一律当外部输入对待：逐字段验，任何一条不合规矩就整份拒绝 */
 function pickEntry(raw: unknown, spec: ComponentSpec, key: string): AssetEntry {
-  if (raw === null || typeof raw !== 'object') throw new Error('组件清单不是一个对象')
+  if (raw === null || typeof raw !== 'object') throw new Error(t('main.comp.manifestNotObject'))
   const manifest = raw as Record<string, unknown>
   if (manifest.component !== MANIFEST_COMPONENT) {
-    throw new Error(`组件清单的 component 不是 ${MANIFEST_COMPONENT}`)
+    throw new Error(t('main.comp.manifestWrongComponent', { component: MANIFEST_COMPONENT }))
   }
   if (manifest.schema !== MANIFEST_SCHEMA) {
     throw new Error(
-      `组件清单的格式版本为 ${JSON.stringify(manifest.schema)}，本应用只认 ${MANIFEST_SCHEMA}，请升级应用`
+      t('main.comp.manifestSchema', { stated: JSON.stringify(manifest.schema), expected: MANIFEST_SCHEMA })
     )
   }
   if (typeof manifest.tag !== 'string' || !TAG_RE.test(manifest.tag)) {
-    throw new Error('组件清单里的发布标签不合规矩（应形如 vX.Y.Z）')
+    throw new Error(t('main.comp.badTag'))
   }
   const components = manifest.components
-  if (components === null || typeof components !== 'object') throw new Error('组件清单缺少 components')
+  if (components === null || typeof components !== 'object') throw new Error(t('main.comp.noComponents'))
   const component = (components as Record<string, unknown>)[spec.id]
   // 「这一版没发布这个组件」和「清单坏了」要分开：清单只发引擎、模型留到下版是正常状态，
   // 按普通错误处理会让每次检查都挂一条没人能修的红色文案，而按下按钮说明「这项暂时不可下载」才是对的
   if (component === null || component === undefined) {
-    throw new MissingAssetError(`组件清单里没有 ${spec.id} 这一项，这个版本没有发布该组件`)
+    throw new MissingAssetError(t('main.comp.noComponentItem', { id: spec.id }))
   }
   if (component === null || typeof component !== 'object') {
-    throw new Error(`组件清单里 ${spec.id} 那一项不是一个对象`)
+    throw new Error(t('main.comp.itemNotObject', { id: spec.id }))
   }
   const item = component as Record<string, unknown>
   if (typeof item.version !== 'string' || !VERSION_RE.test(item.version)) {
-    throw new Error(`组件清单里 ${spec.id} 的版本号不合规矩（应形如 X.Y.Z，三段数字）`)
+    throw new Error(t('main.comp.badVersion', { id: spec.id }))
   }
   const assets = item.assets
-  if (assets === null || typeof assets !== 'object') throw new Error(`组件清单里 ${spec.id} 缺少 assets`)
+  if (assets === null || typeof assets !== 'object') throw new Error(t('main.comp.noAssets', { id: spec.id }))
   const asset = (assets as Record<string, unknown>)[key]
   if (asset === null || asset === undefined) {
-    throw new MissingAssetError(`组件清单没有 ${spec.id} 的 ${key} 这一条，这个平台没有对应组件`)
+    throw new MissingAssetError(t('main.comp.noPlatform', { id: spec.id, key }))
   }
-  if (asset === null || typeof asset !== 'object') throw new Error(`组件清单里 ${spec.id}/${key} 不是对象`)
+  if (asset === null || typeof asset !== 'object') throw new Error(t('main.comp.assetNotObject', { id: spec.id, key }))
   const { name, sha256, bytes, extractedBytes, fileCount } = asset as Record<string, unknown>
   if (typeof name !== 'string' || !ASSET_RE.test(name)) {
-    throw new Error(`组件清单里 ${spec.id}/${key} 的资产名不合法`)
+    throw new Error(t('main.comp.badAssetName', { id: spec.id, key }))
   }
   if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) {
-    throw new Error(`组件清单里 ${spec.id}/${key} 的 sha256 不是 64 位小写十六进制`)
+    throw new Error(t('main.comp.badSha', { id: spec.id, key }))
   }
   if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes <= 0) {
-    throw new Error(`组件清单里 ${spec.id}/${key} 的体积不是正整数`)
+    throw new Error(t('main.comp.badBytes', { id: spec.id, key }))
   }
   // 这两项是「可选但给了就得是对的」：引擎二进制不需要声明解压后体积，模型必须声明
   const optionalPositive = (value: unknown, field: string): number | null => {
     if (value === undefined || value === null) return null
     if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-      throw new Error(`组件清单里 ${spec.id}/${key} 的 ${field} 不是正整数`)
+      throw new Error(t('main.comp.badField', { id: spec.id, key, field }))
     }
     return value
   }
@@ -629,7 +671,7 @@ function pickEntry(raw: unknown, spec: ComponentSpec, key: string): AssetEntry {
   const count = optionalPositive(fileCount, 'fileCount')
   if (spec.kind === 'archive' && (extracted === null || count === null)) {
     throw new Error(
-      `组件清单里 ${spec.id}/${key} 缺少 extractedBytes/fileCount——归档组件没有这两项就没法判断包对不对`
+      t('main.comp.noExtractFields', { id: spec.id, key })
     )
   }
   return { version: item.version, tag: manifest.tag, asset: name, sha256, bytes, extractedBytes: extracted, fileCount: count }
@@ -652,7 +694,10 @@ async function fetchJson(url: string): Promise<unknown> {
       redirect: 'follow',
       headers: { Accept: 'application/vnd.github.raw+json', 'User-Agent': 'vv-transcribe' },
     })
-    if (!res.ok) throw new Error(`组件清单服务器返回 ${res.status}`)
+    // 判定不在这句话里：fetchManifest 看的是 err.status（理由见 ManifestHttpError）
+    if (!res.ok) {
+      throw new ManifestHttpError(res.status, t('main.comp.manifestHttp', { status: res.status }))
+    }
     return await res.json()
   } finally {
     clearTimeout(timer)
@@ -669,7 +714,8 @@ const NETWORK_ERROR_RE =
  * 两个入口都试：换域名只对「读不到」有意义，结构不合规矩是清单本身的问题，再读一遍还是同一份。
  */
 async function fetchManifest(): Promise<unknown> {
-  const failures: string[] = []
+  // status 只有清单那一家亲口报的 HTTP 码才有；网络错误没有，所以它同时是「该不该换域名」那一位
+  const failures: Array<{ message: string; status?: number }> = []
   for (const url of manifestUrls()) {
     try {
       const raw = await fetchJson(url)
@@ -678,18 +724,20 @@ async function fetchManifest(): Promise<unknown> {
       return raw
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      failures.push(message)
+      const status = err instanceof ManifestHttpError ? err.status : undefined
+      failures.push({ message, status })
       logger.warn(TAG, 'manifest fetch failed', { url, message })
-      if (!/返回\s*(4\d{2}|5\d{2})/.test(message) && !NETWORK_ERROR_RE.test(message)) break
+      if (status === undefined && !NETWORK_ERROR_RE.test(message)) break
     }
   }
-  const allNetwork = failures.every((message) => NETWORK_ERROR_RE.test(message))
+  const allNetwork = failures.every((failure) => NETWORK_ERROR_RE.test(failure.message))
   // 404 单独一支：重试不会让它变成 200，而界面需要一个能收起下载按钮的凭据（见 manifestAbsent）
-  manifestAbsent = failures.length > 0 && failures.every((message) => /返回\s*404/.test(message))
-  if (manifestAbsent) throw new Error(MANIFEST_ABSENT_HINT)
-  const detail = failures.length === 1 ? failures[0] : `两个入口分别：${failures.join(' / ')}`
+  manifestAbsent = failures.length > 0 && failures.every((failure) => failure.status === 404)
+  if (manifestAbsent) throw new Error(t(MANIFEST_ABSENT_HINT))
+  const lines = failures.map((failure) => failure.message)
+  const detail = lines.length === 1 ? lines[0] : t('main.comp.twoEntrances', { list: lines.join(' / ') })
   if (failures.length === 1 && !allNetwork) throw new Error(detail)
-  throw new Error(`${allNetwork ? NETWORK_HINT : '组件清单读取失败'}（${detail}）`)
+  throw new Error(t('main.comp.failDetail', { lead: allNetwork ? t(NETWORK_HINT) : t('main.comp.readFailed'), detail }))
 }
 
 /**
@@ -817,7 +865,7 @@ export async function checkComponents(): Promise<ComponentCheckResult> {
       logger.warn(TAG, 'component not available', { id: spec.id, message })
     }
   }
-  return { ok: problems.length === 0, error: problems.length === 0 ? null : problems.join('；'), components }
+  return { ok: problems.length === 0, error: problems.length === 0 ? null : problems.join(t('main.comp.joinSemi')), components }
 }
 
 /** 下载进度回调扇出：多窗口同时盯着同一个组件时，两个都要收到 */
@@ -878,10 +926,10 @@ export function stallReason(
   budget: Budget
 ): string {
   if (now - lastTouch > budget.idleMs) {
-    return `连续 ${Math.round(budget.idleMs / 1000)} 秒没有新字节进来`
+    return t('main.comp.stallIdle', { sec: Math.round(budget.idleMs / 1000) })
   }
   if (budget.floorBytes > 0 && now - startedAt > budget.floorMs && received < budget.floorBytes) {
-    return `${Math.round(budget.floorMs / 1000)} 秒只进来 ${formatBytes(received)}，照这个速度取不完`
+    return t('main.comp.stallFloor', { sec: Math.round(budget.floorMs / 1000), size: formatBytes(received) })
   }
   return ''
 }
@@ -933,7 +981,7 @@ async function attemptDownload(
     }
   }, WATCHDOG_MS)
   const hardTimer = setTimeout(() => {
-    stalled = `约 ${formatBytes(entry.bytes)} 在 ${Math.round(budget.hardMs / 60_000)} 分钟内没下完`
+    stalled = t('main.comp.hardStop', { size: formatBytes(entry.bytes), min: Math.round(budget.hardMs / 60_000) })
     attempt.abort()
   }, budget.hardMs)
 
@@ -948,11 +996,11 @@ async function attemptDownload(
       // 和「这一棒没跑动」，5xx 是服务器那一刻的状态，不能拿它掐掉兜回那一棒。
       // 这句话两条来源都要能用，所以不写「发布」：清单那条 entry.tag 是 vX.Y.Z 这种发布号，上游那条是提交号前 7 位
       if (res.status === 404) {
-        throw new MissingAssetError(`下载失败 ${res.status}（${entry.asset} 在 ${entry.tag} 这一版里取不到？）`)
+        throw new MissingAssetError(t('main.comp.download404', { status: res.status, asset: entry.asset, tag: entry.tag }))
       }
-      throw new Error(`下载失败 ${res.status}（${hostOf(url)} 这一棒没取到文件）`)
+      throw new Error(t('main.comp.downloadStatus', { status: res.status, host: hostOf(url) }))
     }
-    if (!res.body) throw new Error('下载响应没有内容')
+    if (!res.body) throw new Error(t('main.comp.emptyBody'))
 
     const handle = await open(partFile, 'w')
     const reader = res.body.getReader()
@@ -976,17 +1024,17 @@ async function attemptDownload(
     }
     onBytes(received)
   } catch (err) {
-    if (inFlight.reason === 'cancelled') throw new Error('已取消下载')
+    if (inFlight.reason === 'cancelled') throw new CanceledError(t('main.dl.downloadCanceled'))
     if (err instanceof MissingAssetError) throw err
     if (stalled) {
-      throw new Error(`${stalled}（已收到 ${formatBytes(received)} / 约 ${formatBytes(entry.bytes)}）`)
+      throw new Error(t('main.comp.recvTail', { stalled, received: formatBytes(received), total: formatBytes(entry.bytes) }))
     }
     // net.fetch 失败抛的是 net::ERR_* 这类错误码，原样冒到界面上没人看得懂，包一句。
     // 这里不套 NETWORK_HINT：那句讲的是「连不上组件清单（直连 GitHub）」，而这一棒打的是自家 Release
     // 或模型上游那两个 host（host 名由调用方那层 label 点出来），搬 GitHub 那句会让用户去查一条
     // 根本没参与的链路。「挂加速」这句也只在整个队列输完时补一次，别每棒各带一遍。
     const message = err instanceof Error ? err.message : String(err)
-    if (NETWORK_ERROR_RE.test(message)) throw new Error(`请求没通到对端（${message}）`)
+    if (NETWORK_ERROR_RE.test(message)) throw new Error(t('main.comp.netFail', { reason: message }))
     throw err
   } finally {
     clearInterval(watchdog)
@@ -1027,7 +1075,7 @@ export async function downloadToPart(
       ...(step ? { step } : {}),
     })
 
-  const problems: string[] = []
+  const problems: Array<{ message: string; fingerprint?: boolean }> = []
   /** 哪个源亲口说过「这一版没有这份件」——对它的重跑只会再拿到同一个 404，不该做 */
   const absent = new Set<string>()
   /** 哪个源给过一份字节完整的文件（哪怕指纹不对）——重跑它等于再赌一次同一条链路的坏数据 */
@@ -1038,21 +1086,21 @@ export async function downloadToPart(
    * `note` 只影响给用户看的那句问题里的措辞（兜回第一腿那一棒要说清它是第二遍）。
    */
   const take = async (url: string, budget: Budget, note: string): Promise<boolean> => {
-    if (inFlight.reason === 'cancelled') throw new Error('已取消下载')
+    if (inFlight.reason === 'cancelled') throw new CanceledError(t('main.dl.downloadCanceled'))
     const label = `${hostOf(url)}${note}`
     let taken: { received: number; digest: string }
     try {
       taken = await attemptDownload(url, partFile, entry, inFlight, budget, report)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      if (message === '已取消下载') throw err
+      if (err instanceof CanceledError) throw err
       if (err instanceof MissingAssetError) absent.add(url)
-      problems.push(`${label}：${message}`)
+      problems.push({ message: t('main.comp.attemptProblem', { label, message }) })
       logger.warn(TAG, 'asset attempt failed', { id: spec.id, url, error: message })
       return false
     }
     if (taken.received !== entry.bytes) {
-      problems.push(`${label}：下载不完整（收到 ${taken.received} / 应有 ${entry.bytes} 字节）`)
+      problems.push({ message: t('main.comp.incomplete', { label, received: taken.received, expected: entry.bytes }) })
       logger.warn(TAG, 'incomplete download', {
         id: spec.id,
         url,
@@ -1071,9 +1119,14 @@ export async function downloadToPart(
         expected: entry.sha256,
         actual: taken.digest,
       })
-      problems.push(
-        `${label}：指纹和钉死的那份对不上（${taken.digest.slice(0, 12)}… ≠ ${entry.sha256.slice(0, 12)}…）`
-      )
+      problems.push({
+        fingerprint: true,
+        message: t('main.comp.fingerprintPinned', {
+          label,
+          actual: taken.digest.slice(0, 12),
+          expected: entry.sha256.slice(0, 12),
+        }),
+      })
       return false
     }
     return true
@@ -1100,7 +1153,7 @@ export async function downloadToPart(
    * 过（delivered——那种情况重跑等于再赌一次同一条链路的坏数据，白烧到 45 分钟上限）。
    */
   if (urls.length > 1 && !absent.has(urls[0]) && !delivered.has(urls[0])) {
-    const retryNote = '（换回第一个源跑到底）'
+    const retryNote = t('main.comp.retryNote')
     if (await take(urls[0], LAST_BUDGET, retryNote)) {
       logger.info(TAG, 'asset recovered by retrying the first source', {
         id: spec.id,
@@ -1115,11 +1168,12 @@ export async function downloadToPart(
    * 「挂加速」只对链路有意义。指纹对不上是源上那份内容不对——网络再快拿回来的还是它，
    * 这句劝下去等于把用户往错方向支（判据同上面 404 不套 NETWORK_HINT 那条）。
    */
-  const tail = problems.every((problem) => problem.includes('指纹'))
-    ? '（换网络不会让它对上）'
-    : '。可开启网络加速后重试'
-  if (problems.length === 1) throw new Error(`${problems[0]}${tail}`)
-  throw new Error(`几个下载源都没取到 ${entry.asset}：${problems.join('；')}${tail}`)
+  const tail = problems.every((problem) => problem.fingerprint)
+    ? t('main.comp.tailNoNetwork')
+    : t('main.comp.tailAccelerate')
+  const lines = problems.map((problem) => problem.message)
+  if (problems.length === 1) throw new Error(`${lines[0]}${tail}`)
+  throw new Error(t('main.comp.allSourcesFailed', { asset: entry.asset, problems: lines.join(t('main.comp.joinSemi')), tail }))
 }
 
 /**
@@ -1137,6 +1191,63 @@ async function promote(newPath: string, target: string): Promise<void> {
     throw err
   }
   if (hadPrevious) await rm(prevFile, { recursive: true, force: true }).catch(() => {})
+}
+
+/**
+ * 逐字节读一枚盘上的文件算 SHA256；读到超出预期长度的量就停（那已经是别的东西了）。
+ * 与 `attemptDownload` 同一把尺：那边是边下边算，这边是「不下了，只问货对不对」。
+ */
+async function sha256OfFile(path: string, expectedBytes: number): Promise<string | null> {
+  const handle = await open(path, 'r')
+  const hash = createHash('sha256')
+  const chunk = Buffer.allocUnsafe(1 << 20)
+  let read = 0
+  try {
+    for (;;) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, read)
+      if (bytesRead === 0) break
+      read += bytesRead
+      if (read > expectedBytes) return null
+      hash.update(chunk.subarray(0, bytesRead))
+    }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+  return read === expectedBytes ? hash.digest('hex') : null
+}
+
+/**
+ * 盘上已经在那儿、且**两个量都对得上**的那一枚，直接搬进暂存区，不再联网取第二遍。
+ *
+ * 要解决的是一笔很难看的账：上游那条分支原本每枚都从网络过，于是缺一枚 2.3KB 的
+ * `config.json` 也要重下整档 147.9MB／486.2MB（配音那两档同理，Kokoro 是 375 枚／426MB）。
+ * 而 hf-mirror 是公益反代、不是自家 CDN（见 asrModelUpstream 文件头），整档重取等于替一次
+ * 小缺失付全部流量——对面是别人家的带宽，这边是用户的流量表。
+ *
+ * 判「对得上」为什么两个量都要：只比尺寸，「尺寸一样内容不同」的那一枚会被当成品搬走，
+ * 而下一棒不再验它；只比哈希不先卡尺寸，一个被网关截半的件要白算一遍哈希。
+ * `asrModelUsage.localWeightsComplete` 那把尺只看字节数，所以它判得出「缺」判不出「坏」——
+ * 这里比它严，不是因为那位错了，而是因为它只管「要不要动手」，这里管的是「不动手直接当成品」。
+ */
+async function seedFromTarget(
+  srcFile: string,
+  destFile: string,
+  file: UpstreamModelFile
+): Promise<boolean> {
+  const st = await stat(srcFile).catch(() => null)
+  if (!st || !st.isFile() || st.size !== file.bytes) return false
+  if ((await sha256OfFile(srcFile, file.bytes)) !== file.sha256) return false
+  await mkdir(dirname(destFile), { recursive: true })
+  await rm(destFile, { force: true })
+  // 硬链接：暂存区与落点同在 `componentsDir()` 这棵树下（跨卷 rename 本来就是 EXDEV，同一个理由），
+  // 而 promote 是「旧目录改名进 .prev 再删」——删的是名字，链接过来的 inode 跟着新目录走。
+  // 退化成拷贝只在文件系统不支持 link 时发生，代价是多占一份，不影响结果。
+  const linked = await link(srcFile, destFile).then(
+    () => true,
+    () => false
+  )
+  if (!linked) await copyFile(srcFile, destFile)
+  return true
 }
 
 async function doInstall(
@@ -1188,17 +1299,37 @@ async function doInstall(
       const source = spec.upstream
       const filesDir = join(staging, 'files')
       let downloaded = 0
+      let reusedBytes = 0
+      let reusedFiles = 0
       for (const [fileIndex, file] of source.files.entries()) {
         // 指纹表是代码不是网络输入，但它会在未来某次编辑里写错：拼路径前先卡住「绝对路径 / 往上跳」，
         // 否则一个笔误就能把下载写到组件目录之外去
         if (file.path.startsWith('/') || file.path.includes('..')) {
-          throw new Error(`指纹表里的路径不合规矩：${file.path}`)
+          throw new Error(t('main.comp.badManifestPath', { path: file.path }))
+        }
+        const inFile = join(filesDir, file.path)
+        // 先问盘上那一枚是不是已经是货了。整档重取与只补缺口之间差的不是几个字节，
+        // 是「一次 2.3KB 的缺失要不要花光 486MB 的流量」，所以这一问在下载之前、且指纹不过就照旧下
+        if (await seedFromTarget(join(target, file.path), inFile, file)) {
+          reusedBytes += file.bytes
+          reusedFiles += 1
+          downloaded += file.bytes
+          emit(inFlight, {
+            id: spec.id,
+            phase: 'download',
+            done: downloaded,
+            total: entry.bytes,
+            ...(source.files.length > 1
+              ? { step: t('main.comp.fileStep', { index: fileIndex + 1, total: source.files.length }) }
+              : {}),
+          })
+          continue
         }
         await downloadToPart(
           // 四份模型都是两腿候选（镜像在前、正站在后，见各自的 upstreamFileUrls），
           // 换腿由下面的字节/时间判死决定，不看出口 IP 的国家码
           (spec.fileUrls ?? upstreamFileUrls)(source, file),
-          join(filesDir, file.path),
+          inFile,
           {
             version: entry.version,
             tag: entry.tag,
@@ -1213,11 +1344,21 @@ async function doInstall(
           { base: downloaded, total: entry.bytes },
           // 这一棒单独说第几个：跨全批那根条按 135MB 走，头几个文件再快也只挪动零点几个百分点，
           // 用户看到的是一根几分钟不动的条，而它其实在正常出货
-          source.files.length > 1 ? `第 ${fileIndex + 1}/${source.files.length} 个文件` : undefined
+          source.files.length > 1 ? t('main.comp.fileStep', { index: fileIndex + 1, total: source.files.length }) : undefined
         )
         // 只按表里的字节数累加：downloadToPart 已经逐字节验过收到量等于这个数，
         // 这里再读一次磁盘属于重复劳动，而进度条要的是「整批的分母别跳」
         downloaded += file.bytes
+      }
+
+      // 复用了几枚就说几枚：这一趟到底有没有出货，事后只能从 app.log 里看
+      if (reusedFiles > 0) {
+        logger.info(TAG, 'install reused files', {
+          id,
+          files: `${reusedFiles}/${source.files.length}`,
+          bytes: reusedBytes,
+          of: entry.bytes,
+        })
       }
 
       emit(inFlight, { id: spec.id, phase: 'verify', done: 0, total: 1 })
@@ -1227,7 +1368,7 @@ async function doInstall(
       })
       if (missing.length > 0) {
         throw new Error(
-          `指纹表点不齐引擎要的文件：缺 ${missing.join('、')}。表与必需清单脱节了（那份必须与 python-tts/main.py 的 ENGINES 一致），已放弃`
+          t('main.comp.missingPinned', { files: missing.join(t('main.comp.joinDun')) })
         )
       }
       await promote(filesDir, target)
@@ -1255,12 +1396,15 @@ async function doInstall(
     const problems: string[] = []
     if (entry.fileCount !== null && result.entries.length !== entry.fileCount) {
       problems.push(
-        `文件数为 ${result.entries.length}，清单声明 ${entry.fileCount}（包多包了东西，或少打了文件）`
+        t('main.comp.fileCountMismatch', { got: result.entries.length, declared: entry.fileCount })
       )
     }
     if (entry.extractedBytes !== null && result.bytes !== entry.extractedBytes) {
       problems.push(
-        `解压后 ${(result.bytes / 1e6).toFixed(1)}MB，清单声明 ${(entry.extractedBytes / 1e6).toFixed(1)}MB`
+        t('main.comp.sizeMismatch', {
+          got: `${(result.bytes / 1e6).toFixed(1)}MB`,
+          declared: `${(entry.extractedBytes / 1e6).toFixed(1)}MB`,
+        })
       )
     }
     const missing: string[] = []
@@ -1271,10 +1415,10 @@ async function doInstall(
       }
     }
     if (missing.length > 0) {
-      problems.push(`缺这些必需文件：${missing.join('、')}（归档根必须是模型内容本身，不能多包一层目录）`)
+      problems.push(t('main.comp.missingRequired', { files: missing.join(t('main.comp.joinDun')) }))
     }
     if (problems.length > 0) {
-      throw new Error(`这个包对不上清单：${problems.join('；')}。已放弃，未替换原有组件`)
+      throw new Error(t('main.comp.packMismatch', { problems: problems.join(t('main.comp.joinSemi')) }))
     }
     logger.info(TAG, 'archive verified', {
       id,
@@ -1294,14 +1438,14 @@ async function doInstall(
       // 取消不是故障。这条以前和真失败共用下面的 ERROR，界面拿到 ok:false 就弹红 toast，
       // 于是用户自己按的那颗「取消下载」换回来一句看起来像下载坏了的提示
       logger.info(TAG, 'install canceled', { id, message })
-      return { ok: false, canceled: true, error: '已取消下载' }
+      return { ok: false, canceled: true, error: t('main.dl.downloadCanceled') }
     }
     logger.error(TAG, 'install failed', { id, message })
     const hint = isBlockedBySystem(err)
     return {
       ok: false,
       systemSettingsHint: hint || undefined,
-      error: hint ? '组件文件没能写入，请到「系统设置 → 隐私与安全性」允许 Vv Transcribe 后重试' : humanize(err, spec),
+      error: hint ? t('main.comp.privacyRetry') : humanize(err, spec),
     }
   } finally {
     // 成功也要收尾：.staging 里躺着的是一份完整归档，等于把下载体积原地翻倍
@@ -1332,9 +1476,9 @@ function humanize(err: unknown, spec: ComponentSpec): string {
   if (err instanceof ArchiveError) return err.message
   const code = (err as NodeJS.ErrnoException)?.code
   if (code === 'ENOSPC') {
-    return `磁盘剩余空间不够，装不下 ${spec.title}（${spec.hint}）。清理出空间后重试`
+    return t('main.comp.enospc', { title: spec.title, hint: spec.hint })
   }
-  if (code === 'EROFS') return `组件目录所在磁盘是只读的，无法写入 ${spec.title}`
+  if (code === 'EROFS') return t('main.comp.erofs', { title: spec.title })
   return err instanceof Error ? err.message : String(err)
 }
 
@@ -1389,7 +1533,7 @@ export async function removeComponent(id: string): Promise<ComponentResult> {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
-  if (inflight.has(id)) return { ok: false, error: `${spec.title} 正在下载，先取消再删除` }
+  if (inflight.has(id)) return { ok: false, error: t('main.comp.busyDeleting', { title: spec.title }) }
   const busy = spec.busy?.()
   if (busy) return { ok: false, error: busy }
 
@@ -1400,8 +1544,8 @@ export async function removeComponent(id: string): Promise<ComponentResult> {
       ok: false,
       outsideOnly: !!spec.probeOutside,
       error: spec.probeOutside
-        ? `${spec.title} 在组件目录里没有副本（${spec.probeOutside}），这一行只能删应用自己下载的那一份`
-        : `${spec.title} 本来就不在组件目录里，没有可删除的东西`,
+        ? t('main.comp.outsideOnly', { title: spec.title, where: spec.probeOutside })
+        : t('main.comp.nothingToRemove', { title: spec.title }),
     }
   }
   try {
@@ -1420,6 +1564,6 @@ export async function removeComponent(id: string): Promise<ComponentResult> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     logger.error(TAG, 'remove failed', { id, message })
-    return { ok: false, error: `删除失败：${message}` }
+    return { ok: false, error: t('main.comp.removeFailed', { reason: message }) }
   }
 }
