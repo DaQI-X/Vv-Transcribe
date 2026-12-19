@@ -12,6 +12,7 @@ import { useTranscriptionStore } from '@/stores/useTranscriptionStore'
 import { useVoiceStudioStore } from '@/stores/useVoiceStudioStore'
 import { frontendLogger } from '@/utils/logger'
 import { checkTranscriptionReady, raiseReadinessBlock } from '@/utils/readiness'
+import { t, useI18n } from '@/i18n'
 import { formatBytes } from '@/utils/formatBytes'
 import { formatTime } from '@/utils/formatTime'
 import { StudioTabs } from './StudioTabs'
@@ -49,7 +50,7 @@ interface MediaProgress {
 
 /** 站点可能不报某一档的体积，这时按钮上要说「大小未知」，不能拿 0B 冒充一个已知的小数 */
 function sizeLabel(bytes: number | null): string {
-  return bytes === null ? '大小未知' : formatBytes(bytes)
+  return bytes === null ? t('home.value.sizeUnknown') : formatBytes(bytes)
 }
 
 /**
@@ -59,12 +60,14 @@ function sizeLabel(bytes: number | null): string {
  * 卡片这个数来自解析接口的容器时长，播放器那个来自抽出来的音频，两边本来就可能差零点几秒。
  */
 function formatDuration(seconds: number | null): string {
-  return seconds === null ? '时长未知' : formatTime(seconds)
+  return seconds === null ? t('home.value.durationUnknown') : formatTime(seconds)
 }
 
 export function FileUploader() {
   const { setFile, setStatus, setProgress, setStage, setModelInfo, setJobId, setAsrProvider, setAsrLanguage, addSegment, setSegments, setError, setUnsubscribeProgress, reset } = useTranscriptionStore()
   const api = getElectronAPI()
+  /** 这一片都是界面文案（#256）：订阅语言，切完不用重进页面就重画 */
+  const { t } = useI18n()
   const [isDragging, setIsDragging] = useState(false)
   const tab = useVoiceStudioStore((s) => s.tab)
   const setTab = useVoiceStudioStore((s) => s.setTab)
@@ -180,7 +183,7 @@ export function FileUploader() {
       if (settings === null) {
         frontendLogger.warn('FileUploader', '设置读不出来，本次转写按默认语言处理', { language })
         // 回落的必然是 zh（设置整份没读到），这句话要说死，别写成「按 ${language}」演成读到了似的
-        toast.info('设置读不出来，本次按默认的中文转写；如果素材不是中文，转完请先检查', 10000)
+        toast.info(t('home.uploader.settingsFallback'), 10000)
       }
 
       frontendLogger.serviceCall('ASR', 'startTranscription', { fileName, language })
@@ -196,7 +199,7 @@ export function FileUploader() {
           return
         }
         frontendLogger.error('FileUploader', 'Transcription failed', result.error)
-        setError(result.error || '转写失败')
+        setError(result.error || t('home.uploader.transcribeFailed'))
         return
       }
 
@@ -225,8 +228,9 @@ export function FileUploader() {
         frontendLogger.info('FileUploader', 'ASR provider set', { provider: result.provider })
       }
     } catch (err) {
+      // 日志那句保留中文（#256 口径：日志跟界面语言走会让历史 grep 失效），界面那句查字典
       frontendLogger.error('FileUploader', 'Transcription error', err instanceof Error ? err.message : '转写失败')
-      setError(err instanceof Error ? err.message : '转写失败')
+      setError(err instanceof Error ? err.message : t('home.uploader.transcribeFailed'))
     }
   }, [api, setFile, setStatus, setProgress, setJobId, setAsrProvider, setAsrLanguage, addSegment, setSegments, setError, setUnsubscribeProgress, reset])
 
@@ -241,7 +245,7 @@ export function FileUploader() {
     frontendLogger.userAction('File selected', { name: selectedPath.split(/[\\/]/).pop() ?? selectedPath })
     const metadata = await api.getFileMetadata(selectedPath)
     if (!metadata) {
-      toast.error('无法读取该文件的信息，请确认文件存在且为受支持的音视频格式')
+      toast.error(t('home.uploader.fileMetaFailed'))
       return
     }
 
@@ -278,19 +282,19 @@ export function FileUploader() {
     frontendLogger.userAction('File dropped', { fileName: file.name })
     const filePath = api.getDroppedFilePath(file)
     if (!filePath) {
-      toast.error('无法读取拖入文件的路径，请改用点击上传')
+      toast.error(t('home.uploader.dropPathFailed'))
       return
     }
 
     const metadata = await api.getFileMetadata(filePath)
     if (!metadata) {
-      toast.error('无法读取该文件的信息，请确认文件存在且为受支持的音视频格式')
+      toast.error(t('home.uploader.fileMetaFailed'))
       return
     }
     // 拖拽绕过了选择框的 filters，支持与否以主进程返回的 supported 为准
     if (!metadata.supported) {
       frontendLogger.warn('FileUploader', 'Invalid file format', { fileName: file.name, ext: metadata.extension })
-      toast.error(`不支持的文件格式「${file.name}」，请换成 MP4 / MOV / MKV / MP3 / WAV / M4A 等常见音视频`)
+      toast.error(t('home.uploader.formatUnsupported', { name: file.name }))
       return
     }
 
@@ -332,14 +336,14 @@ export function FileUploader() {
         setUrlStage('input')
         if (result.systemSettingsHint) {
           // 包内二进制被系统拦下执行（macOS 未授权）：给一键直达隐私设置的入口，别只让用户读文字
-          toast.error(result.error || '链接解析失败', 8000, {
-            label: '打开隐私设置',
+          toast.error(result.error || t('home.uploader.resolveFailed'), 8000, {
+            label: t('home.uploader.openPrivacy'),
             onClick: () => { void api.openSystemSettings() },
           })
         } else {
           // 链接解析不出来时，绝大多数情况的出路只有「换成本地文件」，把这条路直接给出来
-          toast.error(result.error || '链接解析失败，请重试', 8000, {
-            label: '改传本地文件',
+          toast.error(result.error || t('home.uploader.resolveFailedRetry'), 8000, {
+            label: t('home.uploader.useLocalFile'),
             onClick: () => setTab('file'),
           })
         }
@@ -352,8 +356,8 @@ export function FileUploader() {
     } catch (err) {
       setUrlStage('input')
       frontendLogger.error('FileUploader', 'Resolve error', err instanceof Error ? err.message : '解析失败')
-      toast.error('链接解析失败，请重试', 8000, {
-        label: '改传本地文件',
+      toast.error(t('home.uploader.resolveFailedRetry'), 8000, {
+        label: t('home.uploader.useLocalFile'),
         onClick: () => setTab('file'),
       })
     }
@@ -370,14 +374,14 @@ export function FileUploader() {
     if (!result.success || !result.filePath) {
       setUrlStage('ready')
       if (result.canceled) {
-        toast.info('已取消下载')
+        toast.info(t('home.uploader.downloadCanceled'))
       } else if (result.systemSettingsHint) {
-        toast.error(result.error || '下载失败', 8000, {
-          label: '打开隐私设置',
+        toast.error(result.error || t('home.uploader.downloadFailed'), 8000, {
+          label: t('home.uploader.openPrivacy'),
           onClick: () => { void api.openSystemSettings() },
         })
       } else {
-        toast.error(result.error || '下载失败，请重试', 8000)
+        toast.error(result.error || t('home.uploader.downloadFailedRetry'), 8000)
       }
       return
     }
@@ -385,7 +389,7 @@ export function FileUploader() {
     const metadata = await api.getFileMetadata(result.filePath)
     if (!metadata) {
       setUrlStage('ready')
-      toast.error('下载完成但读不到文件信息，请重试或改传本地文件', 8000)
+      toast.error(t('home.uploader.downloadedNoMeta'), 8000)
       return
     }
 
@@ -413,14 +417,14 @@ export function FileUploader() {
     if (!result.success || !result.filePath) {
       setUrlStage('ready')
       if (result.canceled) {
-        toast.info('已取消下载')
+        toast.info(t('home.uploader.downloadCanceled'))
       } else if (result.systemSettingsHint) {
-        toast.error(result.error || '下载失败', 8000, {
-          label: '打开隐私设置',
+        toast.error(result.error || t('home.uploader.downloadFailed'), 8000, {
+          label: t('home.uploader.openPrivacy'),
           onClick: () => { void api.openSystemSettings() },
         })
       } else {
-        toast.error(result.error || '下载失败，请重试', 8000)
+        toast.error(result.error || t('home.uploader.downloadFailedRetry'), 8000)
       }
       return
     }
@@ -434,14 +438,14 @@ export function FileUploader() {
     setMediaProgress(null)
     setUrlStage('input')
     if (saved.success) {
-      const name = saved.savedPath?.split(/[\\/]/).pop() ?? '视频'
+      const name = saved.savedPath?.split(/[\\/]/).pop() ?? t('home.value.video')
       frontendLogger.userAction('Video saved', { name })
-      toast.success(`已保存 ${name}`)
+      toast.success(t('home.uploader.savedAs', { name }))
       setUrlInput('')
     } else if (saved.canceled) {
-      toast.info('已取消保存，临时文件已清理')
+      toast.info(t('home.uploader.saveCanceled'))
     } else {
-      toast.error(saved.error || '保存失败', 8000)
+      toast.error(saved.error || t('home.uploader.saveFailed'), 8000)
     }
   }, [api, media, pickedHeight, releaseSession])
 
@@ -451,7 +455,7 @@ export function FileUploader() {
     try {
       const result = await api.cancelMediaDownload(sessionRef.current)
       // 收口后这条不 reject 了，失败是回值（见 ipc/guard.ts）。不读它，「点了取消还在下」就只能干等
-      if (!result.success) toast.error(result.error || '取消下载失败')
+      if (!result.success) toast.error(result.error || t('home.uploader.cancelDownloadFailed'))
     } finally {
       // 不在这里收尾：downloadMedia 以 canceled 结束时由上面两条链路统一回到「二选一」
       setCanceling(false)
@@ -488,10 +492,10 @@ export function FileUploader() {
             <Upload />
           </div>
           <div className="upload-title">
-            {isDragging ? '释放以上传文件' : '点击或拖拽上传音视频文件'}
+            {isDragging ? t('home.uploader.dropToUpload') : t('home.uploader.clickOrDrag')}
           </div>
           <div className="upload-subtitle">
-            支持 MP4, MP3, WAV, M4A 等常见格式
+            {t('home.uploader.supportedFormats')}
           </div>
         </div>
       ) : (
@@ -499,12 +503,12 @@ export function FileUploader() {
           <div className="upload-icon-circle">
             <Link2 />
           </div>
-          <div className="upload-title">粘贴音频/视频链接</div>
+          <div className="upload-title">{t('home.uploader.pasteTitle')}</div>
           <div className="url-input-row">
             <input
               className="url-input"
               type="text"
-              placeholder="粘贴公开音视频链接（不需要登录的那种）"
+              placeholder={t('home.uploader.pastePlaceholder')}
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && urlStage === 'input' && handleResolveUrl()}
@@ -513,7 +517,7 @@ export function FileUploader() {
             <button
               className="url-paste-btn"
               onClick={handlePasteUrl}
-              title="粘贴"
+              title={t('home.uploader.pasteButton')}
               disabled={urlStage === 'resolving' || urlStage === 'downloading'}
             >
               <Copy size={16} />
@@ -533,7 +537,7 @@ export function FileUploader() {
               <div className="media-card__choices">
                 <button className="media-choice-btn media-choice-btn--primary" onClick={handleTranscribeAudio}>
                   <AudioLines size={14} />
-                  <span>转写音频</span>
+                  <span>{t('home.uploader.transcribeAudio')}</span>
                   <span className="media-choice-btn__size">{sizeLabel(media.info.audioApproxBytes)}</span>
                 </button>
 
@@ -552,21 +556,20 @@ export function FileUploader() {
                     </select>
                     <button className="media-choice-btn" onClick={handleDownloadVideo}>
                       <Download size={14} />
-                      <span>下载视频</span>
+                      <span>{t('home.uploader.downloadVideo')}</span>
                     </button>
                   </div>
                 ) : (
-                  <div className="media-card__note">站点没报画面档位，这条链接只能走「转写音频」</div>
+                  <div className="media-card__note">{t('home.uploader.noTiers')}</div>
                 )}
               </div>
 
               <div className="media-card__hint">
-                体积按站点自报估算，实际可能上下浮动；「转写音频」只取音频轨，站点 cookies 提取完音频就删，
-                这份临时音频留到退出应用时清理
+                {t('home.uploader.mediaHint')}
               </div>
               <button className="media-card__reset" onClick={resetUrlTab}>
                 <Ban size={13} />
-                换个链接
+                {t('home.uploader.changeLink')}
               </button>
             </div>
           )}
@@ -575,12 +578,12 @@ export function FileUploader() {
             <div className="media-progress">
               <div className="media-progress__title">
                 <Loader2 size={14} className="animate-spin" />
-                {mediaProgress?.kind === 'video' ? '下载视频中' : '下载音频中'}
+                {mediaProgress?.kind === 'video' ? t('home.media.downloadingVideo') : t('home.media.downloadingAudio')}
                 {mediaProgress && mediaProgress.streamCount > 1
-                  ? ` · 第 ${mediaProgress.streamIndex}/${mediaProgress.streamCount} 路`
+                  ? ` · ${t('home.media.streamProgress', { index: mediaProgress.streamIndex, count: mediaProgress.streamCount })}`
                   : ''}
                 {mediaProgress && mediaProgress.stage !== 'downloading'
-                  ? ` · ${mediaProgress.stage === 'merging' ? '合并音视频轨' : '转码中'}`
+                  ? ` · ${mediaProgress.stage === 'merging' ? t('home.media.merging') : t('home.media.converting')}`
                   : ''}
               </div>
               <div className="media-progress__bar">
@@ -592,13 +595,13 @@ export function FileUploader() {
               <div className="media-progress__detail">
                 {mediaProgress?.percent !== null && mediaProgress?.percent !== undefined
                   ? `${Math.round(mediaProgress.percent)}%`
-                  : '站点没报总大小'}
+                  : t('home.media.noTotalSize')}
                 {mediaProgress?.speed ? ` · ${mediaProgress.speed}` : ''}
-                {mediaProgress?.eta ? ` · 剩余 ${mediaProgress.eta}` : ''}
+                {mediaProgress?.eta ? ` · ${t('home.media.remaining', { eta: mediaProgress.eta })}` : ''}
               </div>
               <button className="media-card__reset" onClick={handleCancelDownload} disabled={canceling}>
                 <Ban size={13} />
-                {canceling ? '取消中...' : '取消下载'}
+                {canceling ? t('home.action.canceling') : t('home.uploader.cancelDownload')}
               </button>
             </div>
           )}
@@ -606,8 +609,7 @@ export function FileUploader() {
           {urlStage !== 'ready' && urlStage !== 'downloading' && (
             <>
               <div className="upload-subtitle">
-                只能取公开视频。需要登录或会员的视频（抖音、B 站会员片、部分 YouTube）拿不到音频，
-                请先在本地下载好，再走「本地文件」上传
+                {t('home.uploader.publicOnly')}
               </div>
               <button
                 className="url-submit-btn"
@@ -615,9 +617,9 @@ export function FileUploader() {
                 onClick={handleResolveUrl}
               >
                 {urlStage === 'resolving' ? (
-                  <><Loader2 size={14} className="animate-spin" /> 正在解析链接...</>
+                  <><Loader2 size={14} className="animate-spin" /> {t('home.uploader.resolving')}</>
                 ) : (
-                  '解析链接'
+                  t('home.uploader.resolveButton')
                 )}
               </button>
             </>
@@ -627,7 +629,7 @@ export function FileUploader() {
 
       <div className="feature_highlights">
         <span className="feature_highlights_text">
-          支持音频、视频转写 · AI 智能校对 · 多格式导出
+          {t('home.uploader.highlights')}
         </span>
       </div>
     </div>

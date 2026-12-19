@@ -45,6 +45,13 @@
     node 的 fetch 类型对得上）。一份测试只该被一套编译选项检查，所以在这里把它们摘出去，
     而不是给本程序补上它用不上的 lib。三档的开工校验现在分在这两份里（转写一份、校对与配音一份），
     再加一档就再多一条 exclude——漏出去的那份会报「Cannot find name 'Window'」。
+    `i18n.test.ts` 走的是同一条路：它按相对路径把 `src/i18n` 拉进本程序，而那一层要摸
+    `document`（把语言写进 `<html lang>`），本程序的 lib 只有 ES2023，于是报
+    「Cannot find name 'document'」——那是编译选项的事，不是代码的事。
   */
-  "exclude": ["tests/readinessTranscription.test.ts", "tests/readinessProfiles.test.ts"]
+  "exclude": [
+    "tests/readinessTranscription.test.ts",
+    "tests/readinessProfiles.test.ts",
+    "tests/i18n.test.ts"
+  ]
 }

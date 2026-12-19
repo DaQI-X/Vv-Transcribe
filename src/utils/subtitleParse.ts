@@ -15,6 +15,8 @@
  *    多出来的位数由 L1 单独报，不在这里判死刑。
  */
 import { fromClock, toClock, type SubtitleClock } from './subtitleTime'
+// 走 core 而不是 @/i18n：这一份经 subtitleSpec 被 electron/cli/vv.ts 拉进命令行产物，那边没有 DOM
+import { t } from '../i18n/core'
 
 export type SubtitleFormat = 'srt' | 'vtt'
 
@@ -145,7 +147,7 @@ export function parseSubtitle(text: string, format?: SubtitleFormat): ParseResul
     if (timingAt.length === 0) {
       issues.push({
         line: rows[0]?.line ?? null,
-        message: '这一块里没有一行是时间戳（SRT 每一条都得有一行 `00:00:01,000 --> 00:00:03,000`）',
+        message: t('home.parse.noTimingLine'),
         snippet: snippet(head),
       })
       continue
@@ -153,14 +155,14 @@ export function parseSubtitle(text: string, format?: SubtitleFormat): ParseResul
     if (timingAt[0]! > 1) {
       issues.push({
         line: rows[0]?.line ?? null,
-        message: '时间行之前还有别的内容没被认出来（这里应该只有一个序号，或者什么都没有）',
+        message: t('home.parse.beforeTiming'),
         snippet: snippet(head),
       })
     }
     if (timingAt.length > 1) {
       issues.push({
         line: rows[timingAt[1]!]!.line,
-        message: '这两条字幕之间缺一个空行，被当成同一块了（内容没有丢，但文件不合 SRT/VTT 的写法）',
+        message: t('home.parse.missingBlankLine'),
         snippet: snippet(rows[timingAt[1]!]!.text),
       })
     }
@@ -192,7 +194,7 @@ export function parseSubtitle(text: string, format?: SubtitleFormat): ParseResul
       if (settings && kind === 'srt') {
         issues.push({
           line: timingRow.line,
-          message: `SRT 的时间行后面多了「${settings}」（只有 VTT 才在那儿挂位置设置）`,
+          message: t('home.parse.srtVttSettings', { settings }),
           snippet: timing,
         })
       }

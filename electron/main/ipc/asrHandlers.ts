@@ -13,6 +13,9 @@ import { BrowserWindow } from 'electron'
 import { measureLocalModelUsage, type LocalModelUsage } from '../services/asrModelUsage'
 import { restartLocalEngine, stopLocalEngineOnRequest } from '../services/asrServiceManager'
 import { cancelTranscribeJob, hasActiveTranscription, startTranscribeJob } from '../services/transcribeJob'
+// 相对路径：electron 构建入口的 vite 配置没有 `@` 别名，tsconfig.electron.json 的 lib 也没有 DOM。
+// 同 guard.ts 的写法（见那里那段注释）。
+import { t } from '../../../src/i18n/core'
 import { failOkError, ipcHandle } from './guard'
 
 export function registerASRHandlers() {
@@ -50,7 +53,7 @@ export function registerASRHandlers() {
     'asr:restartEngine',
     () => {
       if (hasActiveTranscription()) {
-        return { ok: false, error: '转写正在进行中，重启会中断当前任务。请等它跑完，或先点取消' }
+        return { ok: false, error: t('main.asr.restartBlockedBusy') }
       }
       return restartLocalEngine()
     },
@@ -72,7 +75,7 @@ export function registerASRHandlers() {
           // 拒绝这一趟引擎照跑，所以是 false：与 ttsHandlers 里同一支的口径一致，
           // 也与本文件下面那句定义一致（stopped ＝「此刻引擎确实没在跑」）
           stopped: false,
-          error: '转写正在进行中，停引擎会中断当前任务。请等它跑完，或先点取消',
+          error: t('main.asr.stopBlockedBusy'),
         }
       }
       return stopLocalEngineOnRequest()

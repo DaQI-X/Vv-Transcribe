@@ -29,6 +29,7 @@ import { classifyEngineTrees } from './engineOwnership'
 import { UPSTREAM_MODEL_SOURCES, hasInAppModelDownload, upstreamTotalBytes } from './ttsModelUpstream'
 // 相对路径而非 @/ 别名：主进程这条 build 链没有配别名，用 @/ 只有打包时才炸，tsc 却是过的
 import { formatBytes } from '../../../src/utils/formatBytes'
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'LocalTTS'
 
@@ -100,10 +101,22 @@ export const COMPONENT_ROW_TITLES: {
   engineBinary: string
   models: Record<LocalTtsEngineId, { name: string; row: string }>
 } = {
-  engineBinary: '本地配音引擎',
+  get engineBinary() {
+    return t('main.localTts.rowEngine')
+  },
   models: {
-    'sherpa-onnx-vits-zh-ll': { name: 'VITS', row: 'VITS（体积小，音色支持少）' },
-    'kokoro-multi-lang-v1_1': { name: 'Kokoro', row: 'Kokoro（体积大，音色支持多）' },
+    'sherpa-onnx-vits-zh-ll': {
+      name: 'VITS',
+      get row() {
+        return t('main.localTts.rowVits')
+      },
+    },
+    'kokoro-multi-lang-v1_1': {
+      name: 'Kokoro',
+      get row() {
+        return t('main.localTts.rowKokoro')
+      },
+    },
   },
 }
 
@@ -307,8 +320,8 @@ async function waitForReady(): Promise<'ready' | 'foreign' | 'died' | 'timeout'>
 export function modelSizeHint(engine: LocalTtsEngineId): string {
   const name = COMPONENT_ROW_TITLES.models[engine].name
   const source = UPSTREAM_MODEL_SOURCES[engine]
-  if (!source) return `${name} 的模型（这一档本版还没钉体积）`
-  return `${name} 的模型（约 ${formatBytes(upstreamTotalBytes(source))}）`
+  if (!source) return t('main.localTts.sizeNoPin', { name })
+  return t('main.localTts.sizeApprox', { name, size: formatBytes(upstreamTotalBytes(source)) })
 }
 
 /**
@@ -334,31 +347,33 @@ export function missingComponentsMessage(
   binaryPresent: boolean,
   modelPresent: boolean,
   binaryInManifest: boolean | null = null,
-  tail = '下完才能配音',
+  tail = t('main.localTts.tailDefault'),
 ): string {
   const { name, row } = COMPONENT_ROW_TITLES.models[engine]
   const binaryRow = COMPONENT_ROW_TITLES.engineBinary
-  const fallback = `先在「设置 → 配音配置」换回 ${COMPONENT_ROW_TITLES.models[DEFAULT_LOCAL_TTS_ENGINE].name}，或改用云端档`
+  const fallback = t('main.localTts.fallbackCloud', {
+    name: COMPONENT_ROW_TITLES.models[DEFAULT_LOCAL_TTS_ENGINE].name,
+  })
 
   if (!modelPresent && binaryPresent) {
-    if (!hasInAppModelDownload(engine)) return `本地配音只缺 ${modelSizeHint(engine)}，而这一版没有放它的下载包——${fallback}`
-    return `本地配音只缺 ${modelSizeHint(engine)}，引擎二进制已经在磁盘上了。请在「设置 → 关于与更新 → 按需组件」的「${row}」那一行下载，${tail}`
+    if (!hasInAppModelDownload(engine)) return t('main.localTts.onlyModelNoPack', { modelSize: modelSizeHint(engine), fallback })
+    return t('main.localTts.onlyModel', { modelSize: modelSizeHint(engine), row, tail })
   }
   if (modelPresent && !binaryPresent) {
     if (binaryInManifest === false) {
-      return `${name} 的模型已经在磁盘上了，不用重下——本地配音还差引擎二进制，而这一版没有它的下载包。要现在就配音，请在「设置 → 配音配置」改用云端接口`
+      return t('main.localTts.modelOnDiskNoEnginePack', { name })
     }
-    const note = binaryInManifest === true ? '' : '（那一行会写明本版有没有它的下载包）'
-    return `${name} 的模型已经在磁盘上了，不用重下——本地配音还差引擎二进制。请在「设置 → 关于与更新 → 按需组件」的「${binaryRow}」那一行下载${note}，${tail}`
+    const note = binaryInManifest === true ? '' : t('main.localTts.manifestNote')
+    return t('main.localTts.modelOnDisk', { name, binaryRow, note, tail })
   }
   const modelNote = hasInAppModelDownload(engine)
-    ? `模型在「${row}」那一行`
-    : `${name} 这一版没放它的下载包（${fallback}）`
+    ? t('main.localTts.modelRowNote', { row })
+    : t('main.localTts.modelNoPack', { name, fallback })
   const binaryNote =
     binaryInManifest === false
-      ? '引擎这一版也没有它的下载包（要现在就配音请改用云端接口）'
-      : `引擎在「${binaryRow}」那一行${binaryInManifest === true ? '' : '（那一行会写明本版有没有它的下载包）'}`
-  return `本地配音两样都还没下载：${modelSizeHint(engine)}和引擎二进制。下载入口在「设置 → 关于与更新 → 按需组件」，${modelNote}、${binaryNote}，${tail}`
+      ? t('main.localTts.engineNoPack')
+      : t('main.localTts.engineRowNote', { binaryRow, note: binaryInManifest === true ? '' : t('main.localTts.manifestNote') })
+  return t('main.localTts.bothMissing', { modelSize: modelSizeHint(engine), modelNote, binaryNote, tail })
 }
 
 /**
@@ -392,12 +407,12 @@ async function startEngine(engine: LocalTtsEngineId): Promise<void> {
     if (reaped !== 'cleared') {
       lastError =
         reaped === 'not-ours'
-          ? `${TTS_PORT} 端口被其他程序占用，本地配音无法启动，请关闭占用该端口的程序后再试`
+          ? t('main.localTts.portBusy', { port: TTS_PORT })
           : reaped === 'held-by-other-instance'
-            ? '另一份 Vv Transcribe 正在使用本地配音引擎，这一份实例连不上它。请先完全退出另一份再试'
+            ? t('main.localTts.heldByOther')
             : reaped === 'unknown-owner'
-              ? '端口上的配音服务没能确认归属，为免打断正在使用的实例，这一份不会自动回收它。请完全退出所有 Vv Transcribe 后再试'
-              : '上一代本地配音服务没能自动清理，请在活动监视器（或任务管理器）中结束 vv-tts-server 进程后再试'
+              ? t('main.localTts.ownerUnknown')
+              : t('main.localTts.reapFailed')
       throw new Error(lastError)
     }
   }
@@ -437,12 +452,12 @@ async function startEngine(engine: LocalTtsEngineId): Promise<void> {
   ready = outcome === 'ready'
   lastError = readyFailureMessage(outcome)
   if (outcome === 'died' && (await listPortPids()).length > 0) {
-    lastError = `${TTS_PORT} 端口被其他程序占用，本地配音无法启动，请关闭占用该端口的程序后再试`
+    lastError = t('main.localTts.portBusy', { port: TTS_PORT })
   }
   if (!ready) {
     logger.error(TAG, 'Failed to become ready', { outcome, exitInfo: exitInfo ?? '', engine })
     await stopLocalTtsEngine()
-    throw new Error(lastError || '本地配音引擎没能启动，请重试')
+    throw new Error(lastError || t('main.localTts.startFail'))
   }
 }
 
@@ -477,11 +492,11 @@ function readyFailureMessage(outcome: 'ready' | 'foreign' | 'died' | 'timeout'):
     case 'ready':
       return null
     case 'foreign':
-      return `${TTS_PORT} 端口上的配音服务不属于本次启动。点「重启本地配音引擎」可自动回收并重开；本机若还开着另一份 Vv Transcribe，请先退出它（那台引擎属于它，不会被回收）`
+      return t('main.localTts.readyForeign', { port: TTS_PORT })
     case 'died':
-      return '本地配音引擎启动后立即退出，可点「重启本地配音引擎」再试；若反复出现请重新下载该组件'
+      return t('main.localTts.readyExited')
     case 'timeout':
-      return `本地配音引擎在 ${START_TIMEOUT_MS / 1000} 秒内没有应答（首次启动要解包，磁盘慢时更久）。可点「重启本地配音引擎」再试`
+      return t('main.localTts.readyNoAnswer', { sec: START_TIMEOUT_MS / 1000 })
   }
 }
 
@@ -622,10 +637,10 @@ export async function synthesizeLocally(
 
   let response = await send().catch((err) => {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`本地配音 ${SYNTHESIS_TIMEOUT_MS / 1000} 秒没返回（这一段太长或这台机器正在忙别的）`)
+      throw new Error(t('main.localTts.noReturn', { sec: SYNTHESIS_TIMEOUT_MS / 1000 }))
     }
     // 服务在半路被杀掉/端口被抢，这里报的是「连不上本机服务」，不是「网络问题」
-    throw new Error(`没能连上本地配音服务：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(t('main.localTts.connectFail', { reason: err instanceof Error ? err.message : String(err) }))
   })
 
   // 409 = 这个进程绑的是别的引擎。正常情况下 ensure 已经拦住了，走到这里说明是竞态
@@ -634,9 +649,9 @@ export async function synthesizeLocally(
     const detail = await response.text().catch(() => '')
     logger.warn(TAG, 'Engine mismatch on request, restarting', { engine, detail: detail.slice(0, 200) })
     const restarted = await restartLocalTtsEngine(engine)
-    if (!restarted.ok) throw new Error(restarted.error || '本地配音引擎换引擎后没能重启成功')
+    if (!restarted.ok) throw new Error(restarted.error || t('main.localTts.restartAfterSwitch'))
     response = await send().catch((err) => {
-      throw new Error(`换引擎后重试仍然失败：${err instanceof Error ? err.message : String(err)}`)
+      throw new Error(t('main.localTts.retryFailed', { reason: err instanceof Error ? err.message : String(err) }))
     })
   }
 
@@ -644,11 +659,11 @@ export async function synthesizeLocally(
     const detail = (await response.text().catch(() => '')).slice(0, 300)
     // sidecar 的错误是 `{"detail": "…"}`，里面本来就是给人看的一句话，剥出来比整段 JSON 有用
     const readable = detail.replace(/^\{"detail":\s*"?/, '').replace(/"\}$/, '')
-    throw new Error(`本地配音失败（${response.status}）：${readable || '服务没有说明原因'}`)
+    throw new Error(t('main.localTts.synthFailed', { status: response.status, detail: readable || t('main.localTts.noReason') }))
   }
 
   const bytes = Buffer.from(await response.arrayBuffer())
-  if (bytes.length === 0) throw new Error('本地配音服务返回了 0 字节音频')
+  if (bytes.length === 0) throw new Error(t('main.localTts.zeroBytes'))
 
   await mkdir(tempDir, { recursive: true })
   const filePath = join(tempDir, `${randomUUID()}.wav`)
@@ -675,7 +690,7 @@ async function doRestart(engine: LocalTtsEngineId): Promise<EngineActionResult> 
     await startEngine(engine)
     return { ok: true, error: null }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '本地配音引擎没能重启成功' }
+    return { ok: false, error: err instanceof Error ? err.message : t('main.localTts.restartFail') }
   }
 }
 
@@ -714,7 +729,7 @@ export function getLocalTtsStatus(engine: LocalTtsEngineId): {
   return {
     ready,
     engine: ready ? boundEngine : null,
-    error: ready ? null : lastError || '本地配音引擎未启动',
+    error: ready ? null : lastError || t('main.localTts.notStarted'),
     binaryPresent: existsSync(getBinaryPath()),
     modelPresent: existsSync(join(modelRootDir(), engine)),
   }
@@ -764,7 +779,7 @@ export async function getLocalTtsDetail(engine: LocalTtsEngineId): Promise<Local
     return {
       ...base,
       ready: false,
-      error: `8010 端口上应答的是另一个配音服务（大概是上次没退干净留下的）。点「重启本地配音引擎」可自动回收并重开`,
+      error: t('main.localTts.foreignOnPort'),
     }
   }
 

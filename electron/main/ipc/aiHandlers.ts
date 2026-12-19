@@ -12,6 +12,8 @@ import { OpenAICompatibleProvider } from '../services/ai/openaiCompatible'
 import { getAIConfig, resolveProfileId } from '../services/settingsService'
 import { logger } from '../services/logger'
 import type { DifferenceItem } from '../services/ai/types'
+// 相对路径不是笔误：electron 的构建入口没有 `@` 别名，lib 里也没有 DOM（见 ipc/guard.ts 同款注释）
+import { t } from '../../../src/i18n/core'
 import { ipcHandle } from './guard'
 
 export function registerAIHandlers() {
@@ -35,7 +37,7 @@ export function registerAIHandlers() {
         return {
           corrected: text,
           changes: [],
-          error: '未配置 AI 校对 API Key，请在「设置 → 校对配置」中填写',
+          error: t('main.ai.ipc.needKey'),
         }
       }
 
@@ -47,7 +49,7 @@ export function registerAIHandlers() {
     (message, _event, text) => ({
       corrected: text,
       changes: [],
-      error: `AI 校对失败: ${message}`,
+      error: t('main.ai.ipc.correctFail', { message }),
     })
   )
 
@@ -64,7 +66,7 @@ export function registerAIHandlers() {
 
       if (!config.apiKey) {
         return differences.map(() => ({
-          explanation: '未配置 AI API Key',
+          explanation: t('main.ai.ipc.noKeyShort'),
         }))
       }
 
@@ -82,7 +84,7 @@ export function registerAIHandlers() {
     },
     // 等长是这条通道的契约：渲染层按下标把解释填回各自的差异，少一条就少一句解释且不说明原因
     (message, _event, differences) =>
-      differences.map(() => ({ explanation: `解释失败: ${message}` }))
+      differences.map(() => ({ explanation: t('main.ai.ipc.explainFail', { message }) }))
   )
 
   ipcHandle(
@@ -99,13 +101,13 @@ export function registerAIHandlers() {
       if (!config.apiKey) {
         return {
           issues: [],
-          error: '未配置 AI 校对 API Key，请在「设置 → 校对配置」中填写',
+          error: t('main.ai.ipc.needKey'),
         }
       }
 
       const provider = new OpenAICompatibleProvider(config)
       return { issues: await provider.analyzeReference(referenceText), error: null }
     },
-    (message) => ({ issues: [], error: `参考稿 AI 分析失败: ${message}` })
+    (message) => ({ issues: [], error: t('main.ai.ipc.refFail', { message }) })
   )
 }

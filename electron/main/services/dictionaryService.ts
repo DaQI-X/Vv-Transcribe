@@ -12,6 +12,9 @@ import { join } from 'node:path'
 import { net } from 'electron'
 import { dictionaryDir } from './userDataStore'
 import { logger } from './logger'
+// 相对路径不是笔误：electron 的构建入口没有 `@` 别名，lib 里也没有 DOM（见 ipc/guard.ts 同款注释）。
+// 这一片用的键在 `src/i18n/tables/main.ts` 的 `main.dict.` 那一段里，本切片不重复登记。
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'Dictionary'
 
@@ -77,15 +80,25 @@ export function verifyDictionaryBytes(
   received: Buffer
 ): string | null {
   const pinned = DICTIONARY_CHECKSUMS[filename]
-  if (!pinned) return `词库里没有 ${filename} 这份数据`
+  // 三条都走 main.dict.*（`tests/dictionaryChecksum.test.ts` 按中文字面正则回读，
+  // 中文那三条值与原来一字不差，所以用例照过）
+  if (!pinned) return t('main.dict.noPin', { file: filename })
   if (received.length !== pinned.bytes) {
     // 这里不能图省事用 formatBytes：截断 1000 字节会被两边都收成同一个「10.3MB」，
     // 给用户读出来就是「只收到 10.3MB，与钉死的 10.3MB 不符」——一句听不出问题的话
-    return `${filename} 收到 ${received.length.toLocaleString('en-US')} 字节，与钉死的 ${pinned.bytes.toLocaleString('en-US')} 字节不符`
+    return t('main.dict.sizeMismatch', {
+      file: filename,
+      received: received.length.toLocaleString('en-US'),
+      pinned: pinned.bytes.toLocaleString('en-US'),
+    })
   }
   const digest = createHash('sha256').update(received).digest('hex')
   if (digest !== pinned.sha256) {
-    return `${filename} 的指纹和钉死的那份对不上（${digest.slice(0, 12)}… ≠ ${pinned.sha256.slice(0, 12)}…）`
+    return t('main.dict.fingerprintMismatch', {
+      file: filename,
+      got: digest.slice(0, 12),
+      want: pinned.sha256.slice(0, 12),
+    })
   }
   return null
 }
@@ -277,7 +290,7 @@ export async function checkForUpdate(): Promise<{ hasUpdate: boolean; latestComm
   const latestCommit = await getLatestCommitHash()
   if (!latestCommit) {
     // 取不到远端 commit 不等于「已是最新」，必须把失败如实回传给界面
-    return { hasUpdate: false, currentVersion, error: '无法连接词库源（GitHub），请检查网络后重试' }
+    return { hasUpdate: false, currentVersion, error: t('main.dict.cannotReach') }
   }
 
   const builtinPath = getBuiltinDictionaryPath()
@@ -320,7 +333,7 @@ async function fetchDictionaryFile(
 
   try {
     const response = await net.fetch(url, { cache: 'no-store', signal: controller.signal })
-    if (!response.ok) return { error: `下载 ${filename} 失败 (${response.status})` }
+    if (!response.ok) return { error: t('main.dict.downloadFailed', { file: filename, status: response.status }) }
 
     clearTimeout(timer)
     timer = setTimeout(() => {
@@ -332,12 +345,21 @@ async function fetchDictionaryFile(
     return { content: Buffer.from(await response.arrayBuffer()) }
   } catch (error) {
     if (timedOutStage === 'first-byte') {
-      return { error: `${filename} 连接超时（${DOWNLOAD_FIRST_BYTE_MS / 1000} 秒未响应），请检查网络后重试` }
+      return {
+        error: t('main.dict.firstByteTimeout', { file: filename, sec: DOWNLOAD_FIRST_BYTE_MS / 1000 }),
+      }
     }
     if (timedOutStage === 'body') {
-      return { error: `${filename} 下载超时（超过 ${Math.round(DOWNLOAD_HARD_MS / 60_000)} 分钟），请检查网络后重试` }
+      return {
+        error: t('main.dict.hardTimeout', { file: filename, min: Math.round(DOWNLOAD_HARD_MS / 60_000) }),
+      }
     }
-    return { error: `${filename} 下载失败：${error instanceof Error ? error.message : String(error)}` }
+    return {
+      error: t('main.dict.downloadFail', {
+        file: filename,
+        reason: error instanceof Error ? error.message : String(error),
+      }),
+    }
   } finally {
     clearTimeout(timer)
   }
@@ -347,7 +369,7 @@ export async function downloadUpdate(): Promise<{ success: boolean; error?: stri
   try {
     const latestCommit = await getLatestCommitHash()
     if (!latestCommit) {
-      return { success: false, error: '无法获取最新版本信息' }
+      return { success: false, error: t('main.dict.versionFail') }
     }
 
     await ensureUpdateDir()

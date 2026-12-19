@@ -15,6 +15,7 @@ import { ErrorPage } from './components/ErrorPage'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { ToastContainer } from './components/ui/Toast'
 import { installRendererErrorWatch } from './utils/rendererErrorWatch'
+import { initLocaleFromMirror, syncLocaleFromSettings, t, type MessageKey } from './i18n'
 import './stores/useThemeStore' // 初始化主题
 
 const MIN_SPLASH_MS = 2500 // 开屏动画最短展示时间（0.3s 延迟 + 2s 擦除 + 余量）
@@ -29,6 +30,18 @@ type AppState = 'loading' | 'ready' | 'error'
  * 晚一步 header 就会先按别的平台的留白画一次再跳位。
  */
 document.documentElement.dataset.platform = window.electronAPI?.platform ?? 'other'
+
+/**
+ * 界面语言也在首帧之前定下来（#256）：真相在磁盘的 `uiLanguage`，但 `settings:get` 是一次异步 IPC，
+ * 等它回来再画就会出现「中文闪一下跳英文」。所以先读渲染层那份镜像，随后异步对齐一次磁盘值。
+ */
+initLocaleFromMirror()
+void window.electronAPI
+  ?.getSettings()
+  .then((saved) => {
+    if (saved) syncLocaleFromSettings(saved.uiLanguage)
+  })
+  .catch(() => {})
 
 const RENDERER_BOOTS_KEY = 'vv_renderer_boots'
 
@@ -61,7 +74,7 @@ const alreadyShown = sessionStorage.getItem(SPLASH_DONE_KEY) !== null
 function App() {
   const [state, setState] = useState<AppState>('loading')
   const [errorMsg, setErrorMsg] = useState('')
-  const [phase, setPhase] = useState('正在启动转写引擎')
+  const [phase, setPhase] = useState<MessageKey>('boot.phase.asr')
   const showSplash = coldStart && !alreadyShown
 
   useEffect(() => {
@@ -93,17 +106,17 @@ function App() {
           return
         }
         if (result?.ready) {
-          setPhase('即将就绪')
+          setPhase('boot.phase.ready')
           finish()
           return
         }
-        if (result) setPhase(result.asrDone ? '正在准备词库' : '正在启动转写引擎')
+        if (result) setPhase(result.asrDone ? 'boot.phase.dict' : 'boot.phase.asr')
       } catch {
         // IPC 调用失败，继续轮询
       }
 
       if (attempts >= MAX_ATTEMPTS) {
-        setErrorMsg('服务初始化超时，请关闭应用后重新打开')
+        setErrorMsg(t('boot.error.timeout'))
         setState('error')
         return
       }
@@ -123,7 +136,7 @@ function App() {
 
   return (
     <>
-      {showSplash && <SplashScreen visible={state === 'loading'} phase={phase} />}
+      {showSplash && <SplashScreen visible={state === 'loading'} phase={t(phase)} />}
       <RouterProvider router={router} />
     </>
   )

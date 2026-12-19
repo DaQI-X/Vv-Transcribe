@@ -110,14 +110,19 @@ describe('实测数：日志里那批 12 段确实读得出「差不到 1 秒」
   /**
    * 接线判据：整秒尺 floor 得掉亚秒差，这个回归只活在界面文案里，单测抓不到渲染结果，
    * 所以直接钉那句活着的中文话术还在配音结果卡上。删掉它会让这条变红，逼着改的人回答为什么。
+   *
+   * #256 之后那句话术搬进了字典（`src/i18n/tables/voice.ts` 的 `voice.drift.underOneSecond`），
+   * 组件里只剩 `t(...)`，所以两半分开钉：组件必须仍用 formatDrift 现算这条差，
+   * 字典必须有那句亚秒口径的中文。任一处被抹掉，这条都会红。
    */
   it('配音结果卡那条差仍走亚秒口径，没被整秒尺吞回去', async () => {
     const source = await readFile(
       join(process.cwd(), 'src/components/transcription/VoiceStudio.tsx'),
       'utf-8',
     )
-    expect(source).toContain("'差不到 1 秒'")
     expect(source).toContain('formatDrift(track.duration - track.originalEnd)')
+    const table = await readFile(join(process.cwd(), 'src/i18n/tables/voice.ts'), 'utf-8')
+    expect(table).toContain("'voice.drift.underOneSecond': '差不到 1 秒'")
   })
 })
 

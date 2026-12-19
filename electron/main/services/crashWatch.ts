@@ -17,6 +17,8 @@
  */
 import { app, dialog, type BrowserWindow } from 'electron'
 import { logger } from './logger'
+// 崩溃卡片与系统对话框那几句是用户唯一能看见的话，所以按界面语言现取（#256）。相对路径引 core，见 guard.ts 同款注释。
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'Crash'
 
@@ -31,15 +33,28 @@ const ERR_ABORTED = -3
  * oom 让人去重开，memory-eviction 其实是系统在腾地方，integrity-failure 是安装包本身不完整，
  * 三句话说成一句，人就照着错的那句做。取值按 node_modules/electron/electron.d.ts 里
  * RenderProcessGoneDetails 的联合类型列全，没列到的一律走兜底而不是当成没事。
+ * 原来是一张 `Record<string, string>` 常量表：`reason` 那三个键名是 Electron 给的值，不跟着语言变；
+ * 值不能进常量，因为模块加载时界面语言还没从磁盘读出来，所以改成现取。
  */
-const RENDERER_GONE_MESSAGE: Record<string, string> = {
-  crashed: '界面进程崩溃了。可以重新加载，但这次没导出的结果会丢',
-  killed: '界面进程被系统结束了（内存紧张时系统会这么挑）。可以重新加载，正在跑的任务会中断',
-  oom: '界面进程内存用完了。长文稿加上逐句音频最容易撞上，重新加载后建议先导出结果',
-  'memory-eviction': '系统在回收内存时收回了界面进程。不是你操作的问题，重新加载即可',
-  'abnormal-exit': '界面进程异常退出。可以重新加载，反复出现请把日志发给开发者',
-  'launch-failed': '界面进程没能起来。请退出应用后重新打开',
-  'integrity-failure': '安装包完整性校验没通过（文件可能被改过或下载不完整）。请重新下载安装包',
+function rendererGoneMessage(reason: string): string | undefined {
+  switch (reason) {
+    case 'crashed':
+      return t('main.misc.goneCrashed')
+    case 'killed':
+      return t('main.misc.goneKilled')
+    case 'oom':
+      return t('main.misc.goneOom')
+    case 'memory-eviction':
+      return t('main.misc.goneEviction')
+    case 'abnormal-exit':
+      return t('main.misc.goneAbnormal')
+    case 'launch-failed':
+      return t('main.misc.goneLaunchFail')
+    case 'integrity-failure':
+      return t('main.misc.goneIntegrity')
+    default:
+      return undefined
+  }
 }
 
 export interface NoticeOutcome {
@@ -53,12 +68,12 @@ export interface NoticeOutcome {
 export function describeRendererGone(details: { reason?: unknown; exitCode?: unknown }): NoticeOutcome {
   const reason = typeof details.reason === 'string' ? details.reason : ''
   if (reason === 'clean-exit') return { message: null, needsReload: false }
-  const exitCode = typeof details.exitCode === 'number' ? `（退出码 ${details.exitCode}）` : ''
-  const known = RENDERER_GONE_MESSAGE[reason]
+  const exitCode = typeof details.exitCode === 'number' ? t('main.misc.goneExitCode', { code: details.exitCode }) : ''
+  const known = rendererGoneMessage(reason)
   return {
     message: known
       ? `${known}${exitCode ? ` ${exitCode}` : ''}`
-      : `界面进程消失了${reason ? `（原因 ${reason}）` : ''}${exitCode}。请重新加载`,
+      : t('main.misc.goneFallback', { reason: reason ? t('main.misc.goneReasonNote', { reason }) : '', exit: exitCode }),
     needsReload: true,
   }
 }
@@ -68,11 +83,11 @@ export function describeRendererGone(details: { reason?: unknown; exitCode?: unk
  * 分：干净退出与正常回收不打扰用户，其余只报一句——这一层我们能做的只有让人知道。
  */
 export function describeChildGone(details: { type?: unknown; reason?: unknown }): NoticeOutcome {
-  const type = typeof details.type === 'string' ? details.type : '子进程'
+  const type = typeof details.type === 'string' ? details.type : t('main.misc.childProcessDefault')
   const reason = typeof details.reason === 'string' ? details.reason : ''
   if (reason === 'killed' || reason === 'clean-exit') return { message: null, needsReload: false }
-  const named = reason ? `${type}（${reason}）` : type
-  return { message: `应用的后台组件退出：${named}。功能可能受影响，请留意接下来的报错`, needsReload: false }
+  const named = reason ? t('main.misc.childNamed', { type, reason }) : type
+  return { message: t('main.misc.childGone', { named }), needsReload: false }
 }
 
 /**
@@ -82,7 +97,7 @@ export function describeChildGone(details: { type?: unknown; reason?: unknown })
 export function describeLoadFailure(errorCode: number, errorDescription: string): NoticeOutcome {
   if (errorCode === ERR_ABORTED) return { message: null, needsReload: false }
   return {
-    message: `界面没能加载（${errorCode} ${errorDescription}）。如果这是安装后的第一次打开，安装包可能不完整`,
+    message: t('main.misc.loadFail', { code: errorCode, description: errorDescription }),
     needsReload: false,
   }
 }
@@ -106,8 +121,8 @@ function showDialog(message: string, buttons: string[]): number {
     return dialog.showMessageBoxSync({
       type: 'error',
       title: 'Vv Transcribe',
-      message: '应用遇到了意料之外的错误',
-      detail: `${message}\n\n日志在「设置 → 运行日志 → 打开日志文件夹」，把 app.log 随邮件发给开发者能帮上忙。`,
+      message: t('main.misc.dialogTitle'),
+      detail: t('main.misc.dialogLogHint', { message }),
       buttons,
       defaultId: 0,
       noLink: true,
@@ -145,8 +160,8 @@ export function watchWindowGone(win: BrowserWindow): void {
     const canReload = outcome.needsReload && reloadTimes.length < RELOAD_LIMIT
     if (canReload) {
       const pressed = showDialog(
-        `${outcome.message}\n\n重新加载会丢掉这次还没导出的结果；已经重开过 ${reloadTimes.length} 次了，再往下还是白屏的话请退出应用重开。`,
-        ['重新加载', '知道了'],
+        t('main.misc.reloadDetail', { message: outcome.message, count: reloadTimes.length }),
+        [t('main.misc.btnReload'), t('main.misc.btnAck')],
       )
       // 计数只在真的重载时 +1：用户选「知道了」不该占用后面那两次机会
       if (pressed === 0) {
@@ -157,9 +172,9 @@ export function watchWindowGone(win: BrowserWindow): void {
     }
     showDialog(
       outcome.needsReload
-        ? `${outcome.message}\n\n这个问题在 ${RELOAD_WINDOW_MS / 1000} 秒内已经出现过，不再给重载的选项了：请退出应用后重新打开。`
+        ? t('main.misc.noReloadDetail', { message: outcome.message, sec: RELOAD_WINDOW_MS / 1000 })
         : outcome.message,
-      ['知道了'],
+      [t('main.misc.btnAck')],
     )
   })
 
@@ -171,7 +186,7 @@ export function watchWindowGone(win: BrowserWindow): void {
       return
     }
     logger.errorSync(TAG, 'Main frame failed to load', { errorCode, errorDescription, validatedURL })
-    showDialog(outcome.message, ['知道了'])
+    showDialog(outcome.message, [t('main.misc.btnAck')])
   })
 }
 
@@ -187,7 +202,7 @@ export function installCrashWatch(getWindow: () => BrowserWindow | null): void {
     logger.error(TAG, 'Unhandled rejection (the app keeps running)', detail)
     notifyRenderer(
       getWindow,
-      '应用后台有一步没跑完（已记进日志）。如果这正好发生在你刚才那个操作上，请确认结果对不对，必要时重试一次'
+      t('main.misc.rejectionNotice')
     )
   })
 
@@ -202,8 +217,8 @@ export function installCrashWatch(getWindow: () => BrowserWindow | null): void {
       err instanceof Error ? err.stack || err.message : String(err),
     )
     const pressed = showDialog(
-      err instanceof Error && err.message ? err.message : '主进程里抛出了一个没有预期的异常。',
-      ['知道了', '退出应用'],
+      err instanceof Error && err.message ? err.message : t('main.misc.uncaughtFallback'),
+      [t('main.misc.btnAck'), t('main.misc.btnQuit')],
     )
     if (pressed === 1) app.quit()
   })

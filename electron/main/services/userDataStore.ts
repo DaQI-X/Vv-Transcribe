@@ -14,6 +14,9 @@
 import { app } from 'electron'
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+// 这句会进 `settingsService` 的 storageProblem，最终显示在设置页上，所以按界面语言取（#256）。
+// 相对路径：electron 那三个构建入口没有 `@` 别名，且 tsconfig.electron.json 的 lib 无 DOM。
+import { t } from '../../../src/i18n/core'
 
 /** 整个主进程只有这一处向 Electron 要 userData 根目录 */
 export function userDataRoot(): string {
@@ -137,7 +140,7 @@ export async function readJsonFile<T extends object = Record<string, unknown>>(
   // 空文件走上面的 SyntaxError；'null'、'42'、'[1,2]'、'"asr"' 解得开但不会是配置，
   // 主动归到 corrupt，免得被当成一份合法配置读进去再原样写回去。
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { status: 'corrupt', detail: '文件内容不是一个 JSON 对象' }
+    return { status: 'corrupt', detail: t('main.misc.notJsonObject') }
   }
   return { status: 'ok', value: parsed as T }
 }

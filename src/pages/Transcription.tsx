@@ -25,18 +25,14 @@ import { useHistoryStore } from '@/stores/useHistoryStore'
 import { useVoiceStudioStore } from '@/stores/useVoiceStudioStore'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { openUserDataDirectory } from '@/utils/userData'
+import { SETTINGS_TABS } from '@/utils/settingsTabs'
+import { useI18n } from '@/i18n'
 import logoIcon from '@/assets/mac/logo_1024.png'
-
-const SETTINGS_MENU = [
-  { key: 'asr', label: '转写配置' },
-  { key: 'ai', label: '校对配置' },
-  { key: 'tts', label: '配音配置' },
-  { key: 'theme', label: '主题' },
-  { key: 'about', label: '关于与更新' },
-]
 
 export function Transcription() {
   const navigate = useNavigate()
+  /** 齿轮菜单那五项的标题读的是 `utils/settingsTabs`，与设置弹窗同一份账（#256） */
+  const { t } = useI18n()
   // 设置弹窗改成全局状态：开工前置校验等入口也要能把某个 tab 直接打开
   const settingsTab = useSettingsModalStore((s) => s.tab)
   const openSettings = useSettingsModalStore((s) => s.open)
@@ -73,10 +69,10 @@ export function Transcription() {
         // 用户以为是自己漏填，其实磁盘那份根本没读到——此时最不该做的就是让他顺手保存覆盖
         if (saved === null) {
           toast.error(
-            '设置读不出来。界面里那些空的配置项不代表你没填过，先别急着保存覆盖。',
+            t('home.page.settingsUnread'),
             20000,
             {
-              label: '打开数据目录',
+              label: t('home.page.openDataDir'),
               onClick: () => void openUserDataDirectory(),
             }
           )
@@ -85,7 +81,7 @@ export function Transcription() {
         const problem = saved.storageProblem
         if (typeof problem !== 'string' || !problem) return
         toast.error(problem, 20000, {
-          label: '打开数据目录',
+          label: t('home.page.openDataDir'),
           onClick: () => void openUserDataDirectory(),
         })
       })
@@ -117,9 +113,9 @@ export function Transcription() {
       if (api) {
         const result = await api.openLogDirectory()
         if (result.success) {
-          toast.success('已打开日志目录')
+          toast.success(t('home.page.logsOpened'))
         } else {
-          toast.error(`打开日志目录失败: ${result.error}`)
+          toast.error(t('home.page.logOpenFailed', { reason: result.error ?? t('home.data.unknownReason') }))
         }
       }
     }
@@ -163,14 +159,14 @@ export function Transcription() {
               type="button"
               className={historyOpen ? 'is-on' : undefined}
               onClick={toggleHistory}
-              title={historyOpen ? '收起历史记录' : '打开历史记录'}
+              title={historyOpen ? t('home.page.historyCollapse') : t('home.page.historyExpand')}
               aria-pressed={historyOpen}
             >
               <History size={16} />
             </button>
           </div>
           <div className="header_settings">
-            <Dropdown items={SETTINGS_MENU.map((item) => ({ key: item.key, label: item.label, onClick: () => openSettings(item.key) }))}>
+            <Dropdown items={SETTINGS_TABS.map((item) => ({ key: item.key, label: t(item.labelKey), onClick: () => openSettings(item.key) }))}>
               <button>
                 <Settings size={16} />
               </button>

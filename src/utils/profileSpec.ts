@@ -11,13 +11,26 @@
  * 所以给某一档加字段时，两张表都要动，而少动那张的后果是「方案里有这项、界面上看不见」——
  * 看不见就等于改不了，比报错更难发现。
  */
+// 走 core 而不是 @/i18n：这一份被 tests/asrVendor.test.ts 拉进 node 环境的那套编译选项
+// （lib 只有 ES2023），而 @/i18n 那一层要摸 document 写 <html lang>
+import { getActiveLocale, t, type Locale } from '@/i18n/core'
 import type { ProfileCapability, ProfileView } from '@/types/settingsProfile'
 
-/** 三档能力对用户的叫法（toast 与下拉都要说清切的是哪一档） */
+/**
+ * 三档能力对用户的叫法（toast 与下拉都要说清切的是哪一档）。
+ * 取值走 getter 而不是模块作用域固化一份中文：这张表在文件加载时就建好了，
+ * 写死的话切语言不会变，而调用它的下拉与 toast 都在别的文件里（改不动调用点）。
+ */
 export const CAPABILITY_NOUN: Record<ProfileCapability, string> = {
-  asr: '转写',
-  ai: '校对',
-  tts: '配音',
+  get asr() {
+    return t('profile.noun.asr')
+  },
+  get ai() {
+    return t('profile.noun.ai')
+  },
+  get tts() {
+    return t('profile.noun.tts')
+  },
 }
 
 export interface ProfileFieldOption {
@@ -111,8 +124,6 @@ export interface ProfileCapSpec {
   keyHintEdit: string
 }
 
-const KEY_HINT_NEW = '填一把，跟着「保存」一起存进这一条；不填＝这条不带密钥'
-
 /**
  * 服务商只是「这套地址和 Key 是哪家」的书签，主进程取配置时不看它，
  * 界面上按它预填地址与默认模型（换网关时这两样必须跟着换，留着旧地址等于换个名字骗自己）。
@@ -172,7 +183,9 @@ const TTS_VENDOR_UI: Record<
   }
 > = {
   openai: {
-    label: 'OpenAI 兼容接口',
+    get label() {
+      return t('profile.vendor.openai')
+    },
     voiceRequired: false,
     modelRequired: true,
     voiceExample: 'alloy',
@@ -197,15 +210,22 @@ const TTS_VENDOR_UI: Record<
     resourceIdExample: '',
     clone: {
       twoStep: true,
-      nameLabel: '新音色 ID',
+      get nameLabel() {
+        return t('profile.clone.nameLabelId')
+      },
       nameExample: 'MiniMax001',
-      nameRule:
-        '8–256 个字符，字母开头、字母或数字结尾，只用字母/数字/-/_，且不能与已有音色重名',
-      audioRule: 'mp3 / m4a / wav，10 秒–5 分钟，≤20MB，一段连续清楚的朗读（无背景音乐、噪声或别人的声音）',
+      get nameRule() {
+        return t('profile.clone.minimax.nameRule')
+      },
+      get audioRule() {
+        return t('profile.clone.minimax.audioRule')
+      },
     },
   },
   dashscope: {
-    label: '阿里云百炼（CosyVoice）',
+    get label() {
+      return t('profile.vendor.dashscope')
+    },
     voiceRequired: true,
     modelRequired: true,
     voiceExample: 'longanyang',
@@ -218,11 +238,16 @@ const TTS_VENDOR_UI: Record<
     resourceIdExample: '',
     clone: {
       twoStep: false,
-      nameLabel: '新音色名前缀',
+      get nameLabel() {
+        return t('profile.clone.nameLabelPrefix')
+      },
       nameExample: 'myvoice',
-      nameRule: '只用数字和字母、不超过 10 个字符；建好的完整音色名由对方拼（模型-前缀-唯一标识）',
-      audioRule:
-        'wav / mp3 / m4a，10–20 秒（最长 60 秒），采样率 ≥16kHz，原文件 ≤7.5MB（对方那 10MB 限的是编码后）',
+      get nameRule() {
+        return t('profile.clone.dashscope.nameRule')
+      },
+      get audioRule() {
+        return t('profile.clone.dashscope.audioRule')
+      },
     },
   },
   // 豆包这一档同样**没本机实测过**（手上没有豆包语音的 Key），按 #224 拍板先照原厂规范设计、后验。
@@ -230,7 +255,9 @@ const TTS_VENDOR_UI: Record<
   // 它和 resourceIdExample 那个 `seed-tts-2.0` 得成对：拿 1.0 的音色配 2.0 的资源号，
   // 对方回的是一句同时提到音色和资源号的「mismatched」，用户看不出自己哪一格错了
   volc: {
-    label: '豆包（火山引擎）',
+    get label() {
+      return t('profile.vendor.volc')
+    },
     voiceRequired: true,
     // 唯一不收模型的一家：原厂写 `req_params.model`「仅当 speaker 为复刻音色时需指定」，
     // 给系统音色发过去回的是 45000001 InvalidModel
@@ -371,7 +398,9 @@ const ASR_VENDOR_UI: Record<
   }
 > = {
   openai: {
-    label: 'OpenAI 兼容接口',
+    get label() {
+      return t('profile.vendor.openai')
+    },
     apiBaseExample: 'https://api.openai.com',
     modelExample: 'whisper-1',
     wantsModel: true,
@@ -392,7 +421,9 @@ const ASR_VENDOR_UI: Record<
   // **本机没有这一家的凭据，一次真请求都没发过**：形状全部抄自原厂文档，所以这里一个
   // 「实测能用」的默认值都不给，界面上也不许说这一家验证过。
   iflytek: {
-    label: '讯飞（录音文件转写大模型版）',
+    get label() {
+      return t('profile.vendor.iflytek')
+    },
     apiBaseExample: 'https://office-api-ist-dx.iflyaisol.com',
     modelExample: '',
     wantsModel: false,
@@ -444,109 +475,107 @@ export function asrVendorIsAsync(raw: unknown): boolean {
   return ASR_VENDOR_UI[asrVendorOf(raw)].orderFlow
 }
 
-export const PROFILE_CAP_SPEC: Record<ProfileCapability, ProfileCapSpec> = {
-  asr: {
-    listLabel: '云端转写方案',
-    activity: '云端转写',
-    titleKey: 'asrModel',
-    titleKeyFrom: (fields) => (asrVendorWantsModel(fields.asrVendor) ? 'asrModel' : 'asrAppId'),
-    baseKey: 'asrApiBase',
-    fields: [
-      {
-        key: 'asrVendor',
-        label: '厂商',
-        kind: 'select',
-        // 1.1.1 之前建出来的方案磁盘上没有这一项，读出来是空串；不显示成 OpenAI 兼容那一档，
-        // 界面就是一格空白，而主进程那边正按它发请求
-        fallback: 'openai',
-        hint:
-          '决定这次转写的请求长什么样。换一家会把下面几格清空，不替你猜值（灰字只是举例）。讯飞是「上传换订单号、再轮询结果」的异步接口，要三样凭据（AppID / APIKey / APISecret），没有模型那一格。豆包与百炼的转写没接（它们只收公网可访问的音频地址，本机文件给不出这样的地址），豆包的配音在配音那一档。',
-        options: [
-          { value: 'openai', label: 'OpenAI 兼容接口' },
-          { value: 'minimax', label: 'MiniMax' },
-          { value: 'iflytek', label: '讯飞（录音文件转写大模型版）' },
-        ],
-        clears: ['asrApiBase', 'asrApiKey', 'asrModel', 'asrAppId', 'asrApiSecret'],
-      },
-      {
-        key: 'asrApiBase',
-        label: 'API Base URL',
-        kind: 'text',
-        placeholderFrom: (fields) => asrApiBaseExample(fields.asrVendor),
-        // 「留空按 OpenAI 的官方地址发」这句对讯飞是假话：那一档留空时主进程**不会**拿别家的地址
-        // 替它发（那等于把用户的音频 POST 到一个他没选过的服务商去），而是直接判云端不可用
-        hintFrom: (fields) =>
-          asrVendorWantsAppCredentials(fields.asrVendor)
-            ? '填到域名根就行，后面的 /v2/upload 与 /v2/getResult 由应用接上；照对方文档粘完整端点也认，打的就是你填的这一条。这一格不能留空：留空时应用不会拿别家的地址替它发，云端转写直接不可用。'
-            : '填到域名根就行，后面的路径按上面的「厂商」接；照对方文档粘完整端点也认，打的就是你填的这一条。留空时按 OpenAI 的官方地址发——只有 OpenAI 兼容那一档能这么省，换成 MiniMax 时空着多半就是 404/401。',
-      },
-      {
-        key: 'asrAppId',
-        label: 'AppID',
-        kind: 'text',
-        // 只有讯飞的签名要它：另两家请求里没有这一层，摆一格等于让人往没人读的地方填值
-        visibleWhen: (fields) => asrVendorWantsAppCredentials(fields.asrVendor),
-        hint:
-          '讯飞开放平台那个应用的 APPID（形如 12345678）。它不是密钥，按明文存。要和下面两把属于同一个应用，串着用得到的是一句 100009「签名校验不通过」。',
-      },
-      {
-        key: 'asrApiKey',
-        label: 'API Key',
-        kind: 'key',
-        hintFrom: (fields) =>
-          asrVendorWantsAppCredentials(fields.asrVendor)
-            ? '讯飞控制台里那把 APIKey（在请求参数里叫 accessKeyId）。三样凭据填串了，得到的都是同一句签名不通过。'
-            : undefined,
-      },
-      {
-        key: 'asrApiSecret',
-        label: 'APISecret',
-        kind: 'key',
-        visibleWhen: (fields) => asrVendorWantsAppCredentials(fields.asrVendor),
-        secretHintNew: '填一把，跟着「保存」一起存进这一条；不填＝这条没有 APISecret，讯飞的转写跑不起来',
-        secretHintEdit: '这一套还没有 APISecret：填一把，点「保存」才存进来',
-        hint:
-          '讯飞控制台里那把 APISecret，只用来算这一趟请求的签名，一个字节都不发出去（所以和 API Key 一样加密存）。少了它对方回 100009「签名校验不通过」。',
-      },
-      {
-        key: 'asrModel',
-        label: '模型',
-        kind: 'text',
-        // 讯飞那条链路没有模型这一层：它的请求参数表里压根没有这个字段
-        visibleWhen: (fields) => asrVendorWantsModel(fields.asrVendor),
-        placeholderFrom: (fields) => asrModelExample(fields.asrVendor),
-        hint:
-          '转写接口要的模型名，各家以对方文档为准（OpenAI 兼容形如 whisper-1，MiniMax 是 asr-1.0）；留空按这一家的默认档发。建好后列表那一行显示的就是它。',
-      },
-    ],
-    introNew:
-      '建一条云端转写方案：先选厂商，再按对方文档填接口地址、Key 和模型（选厂商会把这几格清空，不替你猜值）。这里点「保存」当场写盘，右下角那颗「保存设置」与弹窗无关。',
-    introEdit: '只改这一套的凭据，点「保存」当场写盘，别的那几套不动。',
-    emptyHint:
-      '一条都还没有：点下面「新建API接入」，选好厂商、填好接口地址和 Key，点弹窗里的「保存」。第一条落盘就是当前使用的那一套。',
-    credSummary: '厂商、地址、模型（讯飞那一档是 AppID）',
-    panelNote:
-      '弹窗里的「保存」当场写盘，「删除」也是当场、撤不回来；右下角那颗「保存设置」只管上面的模式与语言。',
-    keyHintNew: KEY_HINT_NEW,
-    keyHintEdit: '这一套还没有 Key：填一把，点「保存」才存进来',
-  },
+/**
+ * 三档话术整表按当前语言现算一份，缓存挂在语言上：`PROFILE_CAP_SPEC` 的读法（`[cap].activity`
+ * 这种直接取下标）在设置面板与就绪度里都有，改不动调用点，就让取到的那张表跟着语言换。
+ */
+function buildCapSpecs(): Record<ProfileCapability, ProfileCapSpec> {
+  return {
+    asr: {
+      listLabel: t('profile.asr.listLabel'),
+      activity: t('profile.asr.activity'),
+      titleKey: 'asrModel',
+      titleKeyFrom: (fields) => (asrVendorWantsModel(fields.asrVendor) ? 'asrModel' : 'asrAppId'),
+      baseKey: 'asrApiBase',
+      fields: [
+        {
+          key: 'asrVendor',
+          label: t('profile.field.vendor'),
+          kind: 'select',
+          // 1.1.1 之前建出来的方案磁盘上没有这一项，读出来是空串；不显示成 OpenAI 兼容那一档，
+          // 界面就是一格空白，而主进程那边正按它发请求
+          fallback: 'openai',
+          hint: t('profile.asr.vendorHint'),
+          options: [
+            { value: 'openai', label: t('profile.vendor.openai') },
+            { value: 'minimax', label: 'MiniMax' },
+            { value: 'iflytek', label: t('profile.vendor.iflytek') },
+          ],
+          clears: ['asrApiBase', 'asrApiKey', 'asrModel', 'asrAppId', 'asrApiSecret'],
+        },
+        {
+          key: 'asrApiBase',
+          label: 'API Base URL',
+          kind: 'text',
+          placeholderFrom: (fields) => asrApiBaseExample(fields.asrVendor),
+          // 「留空按 OpenAI 的官方地址发」这句对讯飞是假话：那一档留空时主进程**不会**拿别家的地址
+          // 替它发（那等于把用户的音频 POST 到一个他没选过的服务商去），而是直接判云端不可用
+          hintFrom: (fields) =>
+            asrVendorWantsAppCredentials(fields.asrVendor)
+              ? t('profile.asr.baseHintIflytek')
+              : t('profile.asr.baseHint'),
+        },
+        {
+          key: 'asrAppId',
+          label: 'AppID',
+          kind: 'text',
+          // 只有讯飞的签名要它：另两家请求里没有这一层，摆一格等于让人往没人读的地方填值
+          visibleWhen: (fields) => asrVendorWantsAppCredentials(fields.asrVendor),
+          hint: t('profile.asr.appIdHint'),
+        },
+        {
+          key: 'asrApiKey',
+          label: 'API Key',
+          kind: 'key',
+          hintFrom: (fields) =>
+            asrVendorWantsAppCredentials(fields.asrVendor)
+              ? t('profile.asr.apiKeyHintIflytek')
+              : undefined,
+        },
+        {
+          key: 'asrApiSecret',
+          label: 'APISecret',
+          kind: 'key',
+          visibleWhen: (fields) => asrVendorWantsAppCredentials(fields.asrVendor),
+          secretHintNew: t('profile.asr.secretHintNew'),
+          secretHintEdit: t('profile.asr.secretHintEdit'),
+          hint: t('profile.asr.secretHint'),
+        },
+        {
+          key: 'asrModel',
+          label: t('profile.field.model'),
+          kind: 'text',
+          // 讯飞那条链路没有模型这一层：它的请求参数表里压根没有这个字段
+          visibleWhen: (fields) => asrVendorWantsModel(fields.asrVendor),
+          placeholderFrom: (fields) => asrModelExample(fields.asrVendor),
+          hint: t('profile.asr.modelHint'),
+        },
+      ],
+      introNew: t('profile.asr.introNew'),
+      introEdit: t('profile.intro.edit'),
+      emptyHint: t('profile.asr.emptyHint'),
+      credSummary: t('profile.asr.credSummary'),
+      panelNote: t('profile.asr.panelNote'),
+      keyHintNew: t('profile.keyHint.new'),
+      keyHintEdit: t('profile.keyHint.edit'),
+    },
 
   ai: {
-    listLabel: '云端校对方案',
-    activity: 'AI 校对',
+    listLabel: t('profile.ai.listLabel'),
+    activity: t('profile.ai.activity'),
     titleKey: 'aiModel',
     baseKey: 'aiApiBase',
     fields: [
       {
         key: 'aiProvider',
-        label: '服务商',
+        label: t('profile.field.provider'),
         kind: 'select',
-        hint: '选一家会自动填入下面的接口地址和默认模型，改动了还能自己改回去',
+        hint: t('profile.ai.providerHint'),
         options: [
           { value: 'openai', label: 'OpenAI' },
           { value: 'deepseek', label: 'DeepSeek' },
-          { value: 'qwen', label: '通义千问' },
-          { value: 'custom', label: '自定义兼容接口' },
+          { value: 'qwen', label: t('profile.aiVendor.qwen') },
+          { value: 'custom', label: t('profile.aiVendor.custom') },
         ],
         fills: AI_PROVIDER_PRESETS,
       },
@@ -555,49 +584,45 @@ export const PROFILE_CAP_SPEC: Record<ProfileCapability, ProfileCapSpec> = {
         label: 'API Base URL',
         kind: 'text',
         placeholder: 'https://api.openai.com',
-        hint: 'OpenAI / DeepSeek / 通义千问兼容地址；列表那一行显示的域名就是它',
+        hint: t('profile.ai.baseHint'),
       },
       { key: 'aiApiKey', label: 'API Key', kind: 'key' },
       {
         key: 'aiModel',
-        label: '模型',
+        label: t('profile.field.model'),
         kind: 'text',
         placeholder: 'gpt-4o-mini',
-        hint: '校对走的对话模型；列表那一行显示的就是它',
+        hint: t('profile.ai.modelHint'),
       },
     ],
-    introNew:
-      '填这四格建一条 AI 校对方案：这里点「保存」当场写盘。这一页没有别的保存按钮，右下角那颗在这档不会出现。',
-    introEdit: '只改这一套的凭据，点「保存」当场写盘，别的那几套不动。',
-    emptyHint:
-      '一条都还没有：点下面「新建API接入」，填好服务商、接口地址、Key 和模型，点弹窗里的「保存」。第一条落盘就是当前使用的那一套。',
-    credSummary: '服务商、地址、模型',
-    panelNote:
-      '弹窗里的「保存」当场写盘，「删除」也是当场、撤不回来；这一档的服务商、地址、Key、模型都住在弹窗里，所以这一页不设「保存设置」——没有面板字段可存。',
-    keyHintNew: KEY_HINT_NEW,
-    keyHintEdit: '这一套还没有 Key：填一把，点「保存」才存进来',
+    introNew: t('profile.ai.introNew'),
+    introEdit: t('profile.intro.edit'),
+    emptyHint: t('profile.ai.emptyHint'),
+    credSummary: t('profile.ai.credSummary'),
+    panelNote: t('profile.ai.panelNote'),
+    keyHintNew: t('profile.keyHint.new'),
+    keyHintEdit: t('profile.keyHint.edit'),
   },
 
   tts: {
-    listLabel: '云端配音方案',
-    activity: '云端配音',
+    listLabel: t('profile.tts.listLabel'),
+    activity: t('profile.tts.activity'),
     titleKey: 'ttsModel',
     baseKey: 'ttsApiBase',
     fields: [
       {
         key: 'ttsProvider',
-        label: '厂商',
+        label: t('profile.field.vendor'),
         kind: 'select',
         // 1.1.0 及更早建出来的方案磁盘上没有这一项，读出来是空串——那一档请求就是按 OpenAI 兼容发的，
         // 所以这一格必须显示成它，而不是留一格空白让用户以为「没选」
         fallback: 'openai',
-        hint:
-          '决定这次配音的请求长什么样。换一家会把下面几格（接口地址、API Key、配音模型，豆包还多一格资源编号）清空，不替你猜值——灰字只是举例。',
+        hint: t('profile.tts.vendorHint'),
         options: [
-          { value: 'openai', label: 'OpenAI 兼容接口' },
+          { value: 'openai', label: t('profile.vendor.openai') },
           { value: 'minimax', label: 'MiniMax' },
-          { value: 'dashscope', label: '阿里云百炼（CosyVoice）' },
-          { value: 'volc', label: '豆包（火山引擎）' },
+          { value: 'dashscope', label: t('profile.vendor.dashscope') },
+          { value: 'volc', label: t('profile.vendor.volc') },
         ],
         clears: ['ttsApiBase', 'ttsApiKey', 'ttsModel', 'ttsResourceId'],
       },
@@ -608,44 +633,69 @@ export const PROFILE_CAP_SPEC: Record<ProfileCapability, ProfileCapSpec> = {
         // 举例跟着上面的厂商：四家的网关根各不相同，挂一个 api.openai.com 在 MiniMax 那一档下面
         // 就是让界面说一句和下拉相反的话
         placeholderFrom: (fields) => ttsApiBaseExample(fields.ttsProvider),
-        hint:
-          '填到域名根为止就行，不用带版本号：后面的路径按上面的「厂商」接；照对方文档粘整条端点也认，此时打的就是你填的这一条。留空＝沿用「校对配置」的地址，只有 OpenAI 兼容那一档能这么省。声音复刻走的是另一条端点，配音页那一块可以单独指定地址。',
+        hint: t('profile.tts.baseHint'),
       },
       { key: 'ttsApiKey', label: 'API Key', kind: 'key' },
       {
         key: 'ttsModel',
-        label: '配音模型',
+        label: t('profile.field.ttsModel'),
         kind: 'text',
         placeholderFrom: (fields) => ttsModelExample(fields.ttsProvider),
         // 这一句在豆包那一档是假话：它的 req_params.model 只给复刻音色用，系统音色留空才是对的
         hintFrom: (fields) =>
           ttsVendorNeedsModel(fields.ttsProvider)
-            ? '这一家音频接口的模型 id，和校对模型是两回事（填校对模型会得到一句「模型不存在」）。各家型号以对方文档为准（MiniMax 形如 speech-2.8-hd，百炼形如 cosyvoice-v3-flash）。留空时配音不会启动。'
-            : '豆包只有「声音复刻」的音色才需要模型名，用系统音色时留空即可（填了反而可能被回一句 InvalidModel）。复刻音色形如 seed-tts-2.0-standard。',
+            ? t('profile.tts.modelHintRequired')
+            : t('profile.tts.modelHintVolc'),
       },
       {
         key: 'ttsResourceId',
-        label: '资源编号',
+        label: t('profile.field.resourceId'),
         kind: 'text',
         // 只有豆包收这一项（X-Api-Resource-Id）：另三家请求里没有这一层，摆一格等于让人往没人读的地方填值
         visibleWhen: (fields) => ttsVendorWantsResourceId(fields.ttsProvider),
         placeholderFrom: (fields) => ttsResourceIdExample(fields.ttsProvider),
         hintFrom: (fields) =>
-          `豆包用它选「哪一版配音服务」，得和配音页那个音色同一版才对得上。留空按 ${ttsResourceIdExample(fields.ttsProvider)} 发；系统音色配 seed-tts-2.0，复刻音色配 seed-icl-2.0。`,
+          t('profile.tts.resourceIdHint', {
+            resourceId: ttsResourceIdExample(fields.ttsProvider),
+          }),
       },
       // 音色不在这一档（1.1.0）：一条方案＝厂商 + 地址 + Key + 模型这组凭据，而「这个模型能念哪些音色」
       // 由服务商说了算、各家字段还不一样，绑进方案就成了「你以为这套自带了 alloy」。它在配音页那一格。
     ],
-    introNew:
-      '建一条云端配音方案：先选厂商，再按对方文档填接口地址、Key 和配音模型（选厂商会把这几格清空，不替你猜值；豆包多一格资源编号）。这里点「保存」当场写盘，右下角那颗「保存设置」与弹窗无关。',
-    introEdit: '只改这一套的凭据，点「保存」当场写盘，别的那几套不动。',
-    emptyHint:
-      '一条都还没有：点下面「新建API接入」，选好厂商、填好接口地址和 Key，点弹窗里的「保存」。第一条落盘就是当前使用的那一套。',
-    credSummary: '厂商、地址、配音模型（豆包还有资源编号）',
-    panelNote:
-      '弹窗里的「保存」当场写盘，「删除」也是当场、撤不回来；右下角那颗「保存设置」只管上面的配音引擎。',
-    keyHintNew: '填一把，跟着「保存」一起存进这一条；不填＝配音沿用「校对配置」里那把 Key',
-    keyHintEdit: '留空＝沿用「校对配置」里已保存的那把 Key；填一把只给这一套用',
+    introNew: t('profile.tts.introNew'),
+    introEdit: t('profile.intro.edit'),
+    emptyHint: t('profile.tts.emptyHint'),
+    credSummary: t('profile.tts.credSummary'),
+    panelNote: t('profile.tts.panelNote'),
+    keyHintNew: t('profile.tts.keyHintNew'),
+    keyHintEdit: t('profile.tts.keyHintEdit'),
+  },
+  }
+}
+
+let capSpecCache: { locale: Locale; value: Record<ProfileCapability, ProfileCapSpec> } | null = null
+
+function capSpecs(): Record<ProfileCapability, ProfileCapSpec> {
+  const locale = getActiveLocale()
+  if (!capSpecCache || capSpecCache.locale !== locale) {
+    capSpecCache = { locale, value: buildCapSpecs() }
+  }
+  return capSpecCache.value
+}
+
+/**
+ * 读法保持原样（`PROFILE_CAP_SPEC[cap]`），只是每档在**读的那一刻**才按当前语言建表——
+ * 原来是模块加载时固化一份中文，切语言不会变。
+ */
+export const PROFILE_CAP_SPEC: Record<ProfileCapability, ProfileCapSpec> = {
+  get asr() {
+    return capSpecs().asr
+  },
+  get ai() {
+    return capSpecs().ai
+  },
+  get tts() {
+    return capSpecs().tts
   },
 }
 
@@ -698,7 +748,7 @@ export function savedSecretLabels(cap: ProfileCapability, profile?: ProfileView)
 /** 域名那一格：接口地址是用户手填的，不能指望它能被 URL 解析（填了 `api.x.com` 也算合法） */
 export function profileRowHost(cap: ProfileCapability, profile: ProfileView): string {
   const raw = (profile.values[PROFILE_CAP_SPEC[cap].baseKey] ?? '').trim()
-  if (!raw) return '接口地址未填'
+  if (!raw) return t('profile.row.hostEmpty')
   return raw.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '')
 }
 
@@ -717,7 +767,25 @@ export function titleKeyOf(cap: ProfileCapability, values: Record<string, string
 
 /** 行标题：模型名优先，没有模型才退回方案名（第一条建出来时模型可能还空着） */
 export function profileRowTitle(cap: ProfileCapability, profile?: ProfileView, fallback = ''): string {
-  return (profile?.values[titleKeyOf(cap, profile?.values ?? {})] ?? '').trim() || profile?.name || fallback
+  return (
+    (profile?.values[titleKeyOf(cap, profile?.values ?? {})] ?? '').trim() ||
+    displayProfileName(profile?.name ?? '') ||
+    fallback
+  )
+}
+
+/** 我们替用户起的那两个名字长这样；磁盘上存的是中文，与界面语言无关 */
+const GENERATED_PROFILE_NAME = /^方案 (\d+)$/
+
+/**
+ * 把磁盘上的方案名念成当前语言。只翻**我们起的**那两个（「默认」与「方案 N」），
+ * 用户自己写的名字原样透出——那是他打的字，不是我们的话术，翻了就找不到他自己那条了。
+ * 不改磁盘：`settingsService.ts:853` 说清了为什么（切一次语言就改一次用户配置，代价太大）。
+ */
+export function displayProfileName(name: string): string {
+  if (name === '默认') return t('profile.default.name')
+  const n = GENERATED_PROFILE_NAME.exec(name)?.[1]
+  return n ? t('profile.generated.name', { n }) : name
 }
 
 /**

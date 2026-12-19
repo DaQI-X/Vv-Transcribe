@@ -30,6 +30,10 @@ import { asrModelDir } from './asrModelUpstream'
 import { classifyEngineTrees } from './engineOwnership'
 import { loadSettings, normalizeEngineAuth, normalizeLocalModel, type LocalModelTier } from './settingsService'
 import { logger } from './logger'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）。
+// 这一片的键预置在 `src/i18n/tables/main.ts` 的 `main.asrMgr.*`（中英文都已填），此处只接调用点，
+// 不在 mainAsr 那片再抄一份同话——两处一份话术正是两份字典会分叉的地方。
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'ASRService'
 
@@ -315,7 +319,7 @@ export async function startASRService(tierOverride?: LocalModelTier): Promise<bo
   const binaryPath = getBinaryPath()
 
   if (!existsSync(binaryPath)) {
-    asrError = '本地转写引擎文件缺失，请重新安装 Vv Transcribe 后再试'
+    asrError = t('main.asrMgr.filesMissing')
     logger.warn(TAG, 'Engine binary missing', {
       binary: basename(binaryPath),
       devMode: !!process.env.VITE_DEV_SERVER_URL,
@@ -342,12 +346,12 @@ export async function startASRService(tierOverride?: LocalModelTier): Promise<bo
     if (reaped !== 'cleared') {
       asrError =
         reaped === 'not-ours'
-          ? '8000 端口被其他程序占用，本地转写无法启动，请关闭占用该端口的程序后重新启动'
+          ? t('main.asrMgr.portBusy')
           : reaped === 'held-by-other-instance'
-            ? '另一份 Vv Transcribe 正在使用本机转写引擎，这一份实例连不上它。请先完全退出另一份，再点「重启本地引擎」'
+            ? t('main.asrMgr.heldByOther')
             : reaped === 'unknown-owner'
-              ? '端口上的转写服务没能确认归属，为免打断正在使用的实例，这一份不会自动回收它。请完全退出所有 Vv Transcribe 后重新启动'
-              : '上一代本地转写服务未能自动清理，请在活动监视器中结束 vv-asr-server 进程后重新启动 Vv Transcribe'
+              ? t('main.asrMgr.ownerUnknown')
+              : t('main.asrMgr.reapFailed')
       logger.warn(TAG, 'Port still occupied after reap', { port: ASR_PORT, outcome: reaped })
       return false
     }
@@ -437,7 +441,7 @@ export async function startASRService(tierOverride?: LocalModelTier): Promise<bo
   // 引擎秒退且端口上仍有人监听：那是别的程序占着 8000（它不该赖给「引擎自己崩了」），
   // 这种占用者不会应答 /health，所以启动前那次残尸回收看不到它
   if (outcome === 'died' && (await listPortPids()).length > 0) {
-    asrError = '8000 端口被其他程序占用，本地转写无法启动，请关闭占用该端口的程序后重新启动'
+    asrError = t('main.asrMgr.portBusy')
   }
 
   if (!asrReady) {
@@ -455,11 +459,11 @@ function readyFailureMessage(outcome: 'ready' | 'foreign' | 'died' | 'timeout'):
     case 'ready':
       return null
     case 'foreign':
-      return '8000 端口上的转写服务不属于本次启动。点「重启本地引擎」可自动回收并重开；本机若还开着另一份 Vv Transcribe，请先退出它（那台引擎属于它，不会被回收）'
+      return t('main.asrMgr.foreignService')
     case 'died':
-      return '本地转写引擎启动后立即退出，可点「重启本地引擎」再试；若反复出现请重新安装 Vv Transcribe'
+      return t('main.asrMgr.exitedEarly')
     case 'timeout':
-      return '本地转写引擎启动超时（首次运行需下载模型，可能耗时较久）。网络确认无误后可点「重启本地引擎」再试'
+      return t('main.asrMgr.startTimeout')
   }
 }
 
@@ -566,7 +570,7 @@ async function doRestartLocalEngine(tier?: LocalModelTier): Promise<EngineAction
   // 新身份由 startASRService 在 spawn 前现生成，残尸过不了握手这道关
   await stopASRService()
   const ok = await startASRService(tier)
-  return { ok, error: ok ? null : (asrError || '本地转写引擎没能重启成功，请稍后再试') }
+  return { ok, error: ok ? null : (asrError || t('main.asrMgr.restartFail')) }
 }
 
 /**
@@ -643,11 +647,11 @@ export async function stopLocalEngineOnRequest(): Promise<{
   if (isLocalEngineRunning()) {
     // stopped 给 false，与配音那侧同一个口径：它说的是「此刻引擎确实没在跑」，
     // 动文件那侧拿到 false 就该知道进程可能还在，宁可让人再点一次
-    return { ok: false, stopped: false, error: '本地转写引擎没能停下来，请稍后再试，或完全退出应用后重新启动' }
+    return { ok: false, stopped: false, error: t('main.asrMgr.stopFail') }
   }
   // 这两个是「上一次那台引擎」的结论：进程没了还留着，界面会把旧失败原因念成新状态
   bootedTier = null
-  asrError = wasRunning ? '本地转写引擎已停止，需要时到「设置 → 转写配置」点「重启本地引擎」' : asrError
+  asrError = wasRunning ? t('main.asrMgr.stoppedNote') : asrError
   if (wasRunning) logger.info(TAG, 'Engine stopped on request')
   return { ok: true, stopped: wasRunning, error: null }
 }
@@ -656,10 +660,10 @@ export async function stopLocalEngineOnRequest(): Promise<{
 export function getASRServiceStatus(): { ready: boolean; error: string | null } {
   if (asrReady) return { ready: true, error: null }
   // 重启进行中时 asrError 还是上一轮的原因，照原样报出去会误导（端口此刻本来就该是空的）
-  if (restartInFlight) return { ready: false, error: '本地转写引擎正在重启中，请等这次重启完成' }
+  if (restartInFlight) return { ready: false, error: t('main.asrMgr.restarting') }
   return {
     ready: false,
-    error: asrError || '本地转写引擎未运行，可在「设置 → 转写配置」点「重启本地引擎」',
+    error: asrError || t('main.asrMgr.notRunning'),
   }
 }
 
@@ -681,7 +685,7 @@ export async function getLocalEngineDetail(): Promise<{
   if (!health) {
     return {
       ready: false,
-      error: status.error || '本地转写引擎没有应答，可点「重启本地引擎」再试',
+      error: status.error || t('main.asrMgr.noAnswer'),
       modelLoaded: false,
       loadedModel: '',
       protocol: null,

@@ -12,9 +12,11 @@ import { MoveHorizontal } from 'lucide-react'
 import { Popover } from '@/components/ui/Popover'
 import { toast } from '@/components/ui/Toast'
 import { useTranscriptionStore } from '@/stores/useTranscriptionStore'
+import { useI18n } from '@/i18n'
 import { formatSeconds, shiftTimeline, timelineSpan } from '@/utils/timelineEdit'
 
 export function TimelineShift() {
+  const { t } = useI18n()
   const { segments, setSegments } = useTranscriptionStore()
   const [text, setText] = useState('')
   const span = timelineSpan(segments)
@@ -47,25 +49,25 @@ export function TimelineShift() {
           <div className="axis-shift__field">
             <input
               className="axis-shift__input"
-              placeholder="0.2 或 -1.5"
+              placeholder={t('home.shift.placeholder')}
               value={text}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={onKeyDown}
             />
             <button className="axis-shift__apply" onClick={apply}>
-              应用
+              {t('home.shift.apply')}
             </button>
           </div>
           <p className="axis-shift__hint">
             {span
-              ? `单位秒，正数往后、负数往前，一次改完全部 ${count} 段。往前最多 ${formatSeconds(span.start)} 秒——最早那段就从那儿起。`
-              : '单位秒，正数往后、负数往前。'}
+              ? t('home.shift.hintRanged', { count, max: formatSeconds(span.start) })
+              : t('home.shift.hintPlain')}
           </p>
         </div>
       }
     >
       <button className="transcript-editor__axis-btn">
-        <MoveHorizontal size={14} /> 轴偏移
+        <MoveHorizontal size={14} /> {t('home.shift.title')}
       </button>
     </Popover>
   )

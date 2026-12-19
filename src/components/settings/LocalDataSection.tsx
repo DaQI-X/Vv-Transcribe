@@ -18,15 +18,22 @@ import { createPortal } from 'react-dom'
 import { Eraser, FolderOpen, TriangleAlert, X } from 'lucide-react'
 import { toast } from '@/components/ui/Toast'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
+import { t, useI18n } from '@/i18n'
 import type { LocalDataAudit, LocalDataClearResult, LocalDataGroup, LocalDataItem } from '@/types/localData'
 import { formatBytes } from '@/utils/formatBytes'
 import { openUserDataDirectory } from '@/utils/userData'
 
 /** 三段的小标题就是「删了会怎样」，顺序按主进程 SPECS 里的 group */
 const GROUP_TITLES: Record<LocalDataGroup, string> = {
-  cache: '可以直接清，下次用到会自己长回来',
-  component: '删了要重新下载',
-  personal: '删了找不回来',
+  get cache() {
+    return t('localData.group.cache')
+  },
+  get component() {
+    return t('localData.group.component')
+  },
+  get personal() {
+    return t('localData.group.personal')
+  },
 }
 
 const GROUP_ORDER: LocalDataGroup[] = ['cache', 'component', 'personal']
@@ -36,11 +43,15 @@ const GROUP_ORDER: LocalDataGroup[] = ['cache', 'component', 'personal']
  * 不替主进程猜单位。读体积那一步失败时（`error` 非空）那个 0 不是「没占地方」，得单独说。
  */
 function sizeText(item: LocalDataItem): string {
-  if (item.error) return '体积读不出来'
-  return `${formatBytes(item.bytes)}${item.files ? ` · ${item.files} 项` : ''}`
+  if (item.error) return t('localData.size.unreadable')
+  return item.files
+    ? t('localData.size.count', { size: formatBytes(item.bytes), count: item.files })
+    : formatBytes(item.bytes)
 }
 
 export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
+  // 订阅语言：这一栏的文案都在渲染里现取，不订阅就不重画
+  const { t } = useI18n()
   const api = getElectronAPI()
   const [audit, setAudit] = useState<LocalDataAudit | null>(null)
   const [picked, setPicked] = useState<string[]>([])
@@ -71,13 +82,21 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
       const next = await api.getLocalDataInventory()
       if (!mounted.current) return
       if (next.items.length === 0) {
-        toast.error(`本机数据清单读不出来：${next.error || '未知原因'}`, 10000)
+        toast.error(
+          t('localData.toast.inventoryFailed', { reason: next.error || t('localData.unknownReason') }),
+          10000
+        )
         return
       }
       setAudit(next)
       setPicked(next.items.filter((item) => item.defaultOn).map((item) => item.id))
     } catch (err) {
-      toast.error(`本机数据清单读不出来：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('localData.toast.inventoryFailed', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setOpening(false)
     }
@@ -102,12 +121,17 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
       // 组件那一项删完，上面「按需组件」那栏还是旧状态——不重读就等于在报「已安装」的谎
       onCleared?.()
       if (out.ok) {
-        toast.success(`已释放 ${formatBytes(out.freed)}`, 6000)
+        toast.success(t('localData.freed', { size: formatBytes(out.freed) }), 6000)
       } else {
-        toast.error(`${out.failed.length} 项没能清掉，原因列在弹窗里`, 10000)
+        toast.error(t('localData.toast.failedCount', { count: out.failed.length }), 10000)
       }
     } catch (err) {
-      toast.error(`清理失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('localData.toast.clearFailed', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setClearing(false)
     }
@@ -133,7 +157,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
 
   return (
     <div className="settings-form-group">
-      <label className="settings-form-label">本机数据与缓存</label>
+      <label className="settings-form-label">{t('localData.title')}</label>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <button
           type="button"
@@ -142,7 +166,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
           style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
           <FolderOpen size={12} />
-          打开数据目录
+          {t('localData.openDir')}
         </button>
         <button
           type="button"
@@ -152,15 +176,10 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
           style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
           <Eraser size={12} />
-          {opening ? '统计中...' : '清空本机数据…'}
+          {opening ? t('localData.btn.counting') : t('localData.btn.clear')}
         </button>
       </div>
-      <span className="settings-form-hint">
-        这里列的是应用在这台电脑上留下的东西：日志、片段缓存、临时媒体，以及按需下载的组件、
-        历史记录和设置（含 API Key）。点开看每一项占多少、勾哪些删哪些——
-        默认只勾那些删了会自己长回来的派生物。设置没能解析时，原件会以
-        settings.json.corrupt-时间戳 的名字留在同一层，可以从那份文件里找回
-      </span>
+      <span className="settings-form-hint">{t('localData.intro')}</span>
 
       {audit &&
         createPortal(
@@ -174,11 +193,11 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="settings-modal__header">
-                <span className="settings-modal__title">清空本机数据与缓存</span>
+                <span className="settings-modal__title">{t('localData.dialogTitle')}</span>
                 <button
                   className="settings-modal__close"
                   onClick={close}
-                  title="关闭"
+                  title={t('localData.btn.close')}
                   disabled={clearing}
                 >
                   <X size={16} />
@@ -189,7 +208,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
                 {audit.error && (
                   <span className="vv-localdata-note vv-localdata-note--warn">
                     <TriangleAlert size={12} />
-                    有些项的体积没读出来：{audit.error}
+                    {t('localData.size.warn', { error: audit.error })}
                   </span>
                 )}
 
@@ -224,18 +243,20 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
                   <div className="vv-localdata-result">
                     <div className="vv-localdata-result__freed">
                       {result.freed > 0
-                        ? `已释放 ${formatBytes(result.freed)}`
-                        : '没有腾出空间（勾的那些项本来就没什么占用）'}
+                        ? t('localData.freed', { size: formatBytes(result.freed) })
+                        : t('localData.result.nothing')}
                     </div>
                     {result.cleared.length > 0 && (
                       <div className="vv-localdata-result__line">
-                        清掉了：{result.cleared.map(labelOf).join('、')}
+                        {t('localData.result.cleared', {
+                          items: result.cleared.map(labelOf).join(t('localData.result.join')),
+                        })}
                       </div>
                     )}
                     {result.failed.map((row) => (
                       <div className="vv-localdata-result__line vv-localdata-result__line--fail" key={row.id}>
                         <TriangleAlert size={12} />
-                        {labelOf(row.id)}：{row.error}
+                        {t('localData.result.failedLine', { name: labelOf(row.id), error: row.error })}
                       </div>
                     ))}
                     {result.note && <div className="vv-localdata-result__line">{result.note}</div>}
@@ -246,7 +267,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
               <div className="settings-modal__footer">
                 {!result && (
                   <span className="settings-form-hint" style={{ marginRight: 'auto' }}>
-                    已选 {picked.length} 项，约 {formatBytes(pickedBytes)}
+                    {t('localData.selected', { count: picked.length, size: formatBytes(pickedBytes) })}
                   </span>
                 )}
                 <button
@@ -255,7 +276,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
                   onClick={close}
                   disabled={clearing}
                 >
-                  {result ? '关闭' : '取消'}
+                  {result ? t('localData.btn.close') : t('localData.btn.cancel')}
                 </button>
                 {result ? null : (
                   <button
@@ -264,7 +285,7 @@ export function LocalDataSection({ onCleared }: { onCleared?: () => void }) {
                     onClick={() => void clear()}
                     disabled={clearing || picked.length === 0}
                   >
-                    {clearing ? '清理中...' : `清空选中的 ${picked.length} 项`}
+                    {clearing ? t('localData.btn.clearing') : t('localData.btn.confirm', { count: picked.length })}
                   </button>
                 )}
               </div>

@@ -31,6 +31,9 @@ import {
   type SubtitleFormat,
 } from './subtitleParse'
 import { charCount } from './timelineEdit'
+// 走 core 不走 `@/i18n`：这一份被 `electron/cli/vv.ts` 直接 import，而 `tsconfig.electron.json` 的
+// lib 只有 ES2023（没有 DOM），index 那一层要摸 document 与 localStorage，沾上就直接编译失败（#256）
+import { t, type MessageKey, type MessageVars } from '../i18n/core'
 
 /** 一条规矩的四级开关：off＝不跑（进 skipped），info＝只出一条汇总，warn/error＝逐条 */
 export const RULE_LEVELS = ['error', 'warn', 'info', 'off'] as const
@@ -48,13 +51,21 @@ export const RULE_IDS = [
 ] as const
 export type RuleId = (typeof RULE_IDS)[number]
 
-const RULE_LABEL: Record<RuleId, string> = {
-  linesPerCue: '每屏行数',
-  charsPerLine: '每行字数',
-  cueDuration: '停留时长',
-  readingSpeed: '阅读速度',
-  minGap: '相邻间隙',
-  frameGrid: '帧格对齐',
+/**
+ * 六条规矩在报告里的叫法。**存键而不是存句子**：这张表在模块顶层就建好了，写成中文常量等于把
+ * 装载那一刻的语言钉死，取值时现查才跟着界面语言走（#256）。
+ */
+const RULE_LABEL: Record<RuleId, MessageKey> = {
+  linesPerCue: 'subtitle.rule.linesPerCue',
+  charsPerLine: 'subtitle.rule.charsPerLine',
+  cueDuration: 'subtitle.rule.cueDuration',
+  readingSpeed: 'subtitle.rule.readingSpeed',
+  minGap: 'subtitle.rule.minGap',
+  frameGrid: 'subtitle.rule.frameGrid',
+}
+
+function ruleLabel(ruleId: RuleId): string {
+  return t(RULE_LABEL[ruleId])
 }
 
 /** 每条允许的数值旋钮；不在这里面的键（拼错的 `maxChars`）一律拒，免得它静默不生效 */
@@ -178,34 +189,42 @@ function readNumber(value: unknown): number | null {
 export function validatePreset(raw: unknown, where: string): PresetResult {
   const errors: string[] = []
   if (!isRecord(raw)) {
-    return { ok: false, errors: [`${where}：档位要的是一个对象（形如 { "schema": 1, "rules": { ... } }）`] }
+    return {
+      ok: false,
+      errors: [t('subtitle.preset.notObject', { where })],
+    }
   }
 
   const id = readText(raw.id)
   const title = readText(raw.title)
   const why = readText(raw.why)
-  if (!id) errors.push(`${where}：缺 id（报告与 --json 都靠它点名用的哪一档）`)
-  if (!title) errors.push(`${where}：缺 title（报告第一行念的是它）`)
-  if (!why) errors.push(`${where}：缺 why（这档为什么这么取值，得跟数字一起留下）`)
+  if (!id) errors.push(t('subtitle.preset.missingId', { where }))
+  if (!title) errors.push(t('subtitle.preset.missingTitle', { where }))
+  if (!why) errors.push(t('subtitle.preset.missingWhy', { where }))
   const schema = readNumber(raw.schema)
   if (schema !== 1) {
-    errors.push(`${where}：schema 要写 1，这里${raw.schema === undefined ? '没写' : `写的是 ${String(raw.schema)}`}`)
+    errors.push(
+      t('subtitle.preset.schema', {
+        where,
+        detail:
+          raw.schema === undefined
+            ? t('subtitle.preset.schemaUnset')
+            : t('subtitle.preset.schemaIs', { value: String(raw.schema) }),
+      })
+    )
   }
-  if (!isRecord(raw.rules)) errors.push(`${where}：缺 rules 对象（六条规矩全在里面）`)
+  if (!isRecord(raw.rules)) errors.push(t('subtitle.preset.missingRules', { where }))
   if (errors.length > 0) return { ok: false, errors }
 
   const rawRules = raw.rules as Record<string, unknown>
   for (const key of Object.keys(rawRules)) {
     if (!(RULE_IDS as readonly string[]).includes(key)) {
-      errors.push(`${where}：rules 里的「${key}」这一条本应用不判。能写的只有：${RULE_IDS.join('、')}。`)
+      errors.push(t('subtitle.preset.unknownRule', { where, key, ids: RULE_IDS.join(t('ui.join.dun')) }))
     }
   }
   for (const ruleId of RULE_IDS) {
     if (!Object.prototype.hasOwnProperty.call(rawRules, ruleId)) {
-      errors.push(
-        `${where}：rules 里少了「${ruleId}」（${RULE_LABEL[ruleId]}）。六条都得写——不想判某条就把它的 level 写成 off，` +
-          `别整条删掉：删掉等于让「没判」和「判过」在报告里长得一样。`,
-      )
+      errors.push(t('subtitle.preset.missingRule', { where, ruleId, label: ruleLabel(ruleId) }))
     }
   }
   if (errors.length > 0) return { ok: false, errors }
@@ -214,29 +233,27 @@ export function validatePreset(raw: unknown, where: string): PresetResult {
   for (const ruleId of RULE_IDS) {
     const entry = rawRules[ruleId]
     if (!isRecord(entry)) {
-      errors.push(`${where}：rules.${ruleId} 要的是一个对象（level / cite / source 加上数值旋钮）`)
+      errors.push(t('subtitle.preset.ruleNotObject', { where, ruleId }))
       continue
     }
     const known = [...COMMON_KEYS, ...RULE_KNOBS[ruleId]]
     for (const key of Object.keys(entry)) {
       if (!known.includes(key)) {
-        errors.push(`${where}：rules.${ruleId} 里有不认识的键「${key}」（这条只认：${known.join('、')}）`)
+        errors.push(t('subtitle.preset.unknownKey', { where, ruleId, key, keys: known.join(t('ui.join.dun')) }))
       }
     }
     if (typeof entry.level !== 'string' || !(RULE_LEVELS as readonly string[]).includes(entry.level)) {
-      errors.push(
-        `${where}：rules.${ruleId}.level 要写 error、warn、info 或 off，这里写的是 ${String(entry.level)}`,
-      )
+      errors.push(t('subtitle.preset.badLevel', { where, ruleId, value: String(entry.level) }))
       continue
     }
     const cite = readText(entry.cite)
     const source = readText(entry.source)
-    if (!cite) errors.push(`${where}：rules.${ruleId} 缺 cite——报错文本里那个短出处，不许省`)
-    if (!source) errors.push(`${where}：rules.${ruleId} 缺 source——这条阈值的来路，不许省`)
+    if (!cite) errors.push(t('subtitle.preset.missingCite', { where, ruleId }))
+    if (!source) errors.push(t('subtitle.preset.missingSource', { where, ruleId }))
     let counting: string | undefined
     if (entry.counting !== undefined) {
       counting = readText(entry.counting) ?? undefined
-      if (!counting) errors.push(`${where}：rules.${ruleId}.counting 是一句「怎么数字」的说明，得是文字`)
+      if (!counting) errors.push(t('subtitle.preset.badCounting', { where, ruleId }))
     }
 
     const spec: RuleSpec = { level: entry.level as RuleLevel, cite: cite ?? '', source: source ?? '' }
@@ -244,24 +261,32 @@ export function validatePreset(raw: unknown, where: string): PresetResult {
     for (const knob of RULE_KNOBS[ruleId]) {
       const value = readNumber(entry[knob])
       if (value === null) {
-        errors.push(`${where}：rules.${ruleId}.${knob} 要是一个数，这里写的是 ${String(entry[knob])}`)
+        errors.push(t('subtitle.preset.knobNotNumber', { where, ruleId, knob, value: String(entry[knob]) }))
         continue
       }
       // minGap 的 min 允许 0（「只要不许重叠」那种档位）；其余边界写 0 等于把这条关掉，那该由 level: off 来说
       const allowZero = ruleId === 'minGap'
       if (allowZero ? value < 0 : value <= 0) {
-        errors.push(`${where}：rules.${ruleId}.${knob} 要${allowZero ? '不小于 0' : '大于 0'}，这里是 ${value}`)
+        errors.push(
+          t('subtitle.preset.knobBound', {
+            where,
+            ruleId,
+            knob,
+            bound: allowZero ? t('subtitle.preset.boundNonNegative') : t('subtitle.preset.boundPositive'),
+            value,
+          })
+        )
         continue
       }
       if ((ruleId === 'linesPerCue' || ruleId === 'charsPerLine') && !Number.isInteger(value)) {
-        errors.push(`${where}：rules.${ruleId}.${knob} 要写整数（行数与字数没有半个），这里是 ${value}`)
+        errors.push(t('subtitle.preset.knobNotInteger', { where, ruleId, knob, value }))
         continue
       }
       if (knob === 'max' || knob === 'min') spec[knob] = value
       else spec.maxCharsPerSecond = value
     }
     if (ruleId === 'cueDuration' && spec.min !== undefined && spec.max !== undefined && spec.min >= spec.max) {
-      errors.push(`${where}：rules.cueDuration 的下限（${spec.min} 秒）必须小于上限（${spec.max} 秒）`)
+      errors.push(t('subtitle.preset.durationOrder', { where, min: spec.min, max: spec.max }))
     }
     rules[ruleId] = spec
   }
@@ -276,20 +301,17 @@ export function builtinPreset(id: string): PresetResult {
   if (raw === undefined) {
     return {
       ok: false,
-      errors: [
-        `没有内置档位「${id}」。内置的有：${BUILTIN_PRESET_IDS.join('、')}。` +
-          `要用自己那份就写路径：--preset ./我的档位.json`,
-      ],
+      errors: [t('subtitle.preset.unknownBuiltin', { id, ids: BUILTIN_PRESET_IDS.join(t('ui.join.dun')) })],
     }
   }
-  return validatePreset(raw, `内置档位 ${id}`)
+  return validatePreset(raw, t('subtitle.preset.builtinWhere', { id }))
 }
 
 /** 三档必须都在、每条的出处字段一个都不能少（tests/subtitleSpec.test.ts 钉这条） */
 export function builtinPresets(): SubtitlePreset[] {
   return BUILTIN_PRESET_IDS.map((id) => {
     const loaded = builtinPreset(id)
-    if (!loaded.ok) throw new Error(loaded.errors.join('；'))
+    if (!loaded.ok) throw new Error(loaded.errors.join(t('ui.join.semi')))
     return loaded.preset
   })
 }
@@ -318,21 +340,31 @@ function truncate(text: string): string {
 
 /** 「第 3、7、12 条」——超过三处只举前三条并点名总数，一份坏文件不该刷 500 行同样的话 */
 function sampleHits(indexes: number[]): string {
-  const head = indexes.slice(0, 3).map((n) => `第 ${n} 条`).join('、')
-  return indexes.length > 3 ? `${head}（共 ${indexes.length} 条）` : head
+  const head = indexes.slice(0, 3).map((n) => t('subtitle.cueItem', { n })).join(t('ui.join.dun'))
+  return indexes.length > 3 ? t('subtitle.cueItemMore', { head, total: indexes.length }) : head
 }
 
+/**
+ * 同一件坏法只出一条：句子交给字典，命中的那几条由 `{hits}` 现取（超过三处收口成「共 N 条」）。
+ * 其余要填的数（如「共 5 处」那种尾巴）由调用点算好传进来，判据本身不在这儿。
+ */
 function pushAggregate(
   findings: Finding[],
   level: FindingLevel,
   rule: Finding['rule'],
   cues: SubtitleCue[],
   indexes: number[],
-  message: string,
+  key: MessageKey,
+  vars?: MessageVars,
 ): void {
   if (indexes.length === 0) return
   const first = cues.find((cue) => cue.index === indexes[0])
-  const finding: Finding = { layer: 'L1', level, rule, message: `${sampleHits(indexes)}${message}` }
+  const finding: Finding = {
+    layer: 'L1',
+    level,
+    rule,
+    message: t(key, { hits: sampleHits(indexes), ...vars }),
+  }
   if (first && first.line > 0) {
     finding.line = first.line
     if (first.timing) finding.detail = truncate(first.timing)
@@ -387,17 +419,17 @@ function checkStructure(
       if (time.fractionDigits !== 3) digitsOff.push(cue.index)
     }
   }
-  pushAggregate(findings, 'error', 'timestamp', cues, commaInVtt, ' 的毫秒用逗号分开——WebVTT 的时间戳只认点号，这几条在浏览器里整条丢掉')
-  pushAggregate(findings, 'warn', 'timestamp', cues, dotInSrt, ' 把毫秒写在了小数点后面（写成 `00:00:01.999` 而不是逗号）——本应用与多数软件写逗号，这几条跨软件时最容易被当成坏时间')
+  pushAggregate(findings, 'error', 'timestamp', cues, commaInVtt, 'subtitle.stampCommaInVtt')
+  pushAggregate(findings, 'warn', 'timestamp', cues, dotInSrt, 'subtitle.stampDotInSrt')
   pushAggregate(
     findings,
     format === 'vtt' ? 'error' : 'warn',
     'timestamp',
     cues,
     digitsOff,
-    ' 的毫秒位数不是三位（`1,2` 这种）——补齐的那几位按零算，`1,2` 是 200 毫秒不是 20 毫秒',
+    'subtitle.stampMillisDigits',
   )
-  pushAggregate(findings, 'warn', 'timestamp', cues, noMillis, ' 没时间戳的毫秒部分（`00:00:01 --> 00:00:03`）——照样能播，但这条的边界最多少给一秒')
+  pushAggregate(findings, 'warn', 'timestamp', cues, noMillis, 'subtitle.stampNoMillis')
 
   // 序号：SRT 的写法是每条一个自增数字。VTT 不需要，所以不判。
   if (format === 'srt') {
@@ -411,15 +443,18 @@ function checkStructure(
         continue
       }
       if (previous !== null && cue.number !== previous + 1) {
-        jumps.push(`第 ${cue.index} 条从 ${previous} 跳到 ${cue.number}`)
+        jumps.push(t('subtitle.counterJump', { cue: cue.index, from: previous, to: cue.number }))
         jumpedAt.push(cue.index)
       }
       previous = cue.number
     }
     // 这两条都是 warn：缺序号或跳号在 libass 那一类渲染器里照样逐条上屏，只有少数按序号排序的对账工具会在意
-    pushAggregate(findings, 'warn', 'counter', cues, noNumber, ' 没有时间行之前的序号——SRT 的写法是每条一个自增数字，个别按序号配对的软件会把这两条并成一条')
+    pushAggregate(findings, 'warn', 'counter', cues, noNumber, 'subtitle.counterMissing')
     if (jumps.length > 0) {
-      pushAggregate(findings, 'warn', 'counter', cues, jumpedAt, ` 的序号不连续（${jumps.slice(0, 3).join('；')}${jumps.length > 3 ? `；共 ${jumps.length} 处` : ''}）`)
+      pushAggregate(findings, 'warn', 'counter', cues, jumpedAt, 'subtitle.counterGaps', {
+        jumps: jumps.slice(0, 3).join(t('ui.join.semi')),
+        more: jumps.length > 3 ? t('subtitle.counterMore', { count: jumps.length }) : '',
+      })
     }
   }
 
@@ -432,16 +467,13 @@ function checkStructure(
         'error',
         'timing',
         cue,
-        `第 ${cue.index} 条的止点比起点还早（差了 ${shown(Math.abs(duration), 3, 'up')} 秒）——这一条谁都播不出来，而且后面每条的先后也不可信`,
+        t('subtitle.timingReversed', {
+          cue: cue.index,
+          seconds: shown(Math.abs(duration), 3, 'up'),
+        }),
       )
     } else if (duration === 0) {
-      pushPerCue(
-        findings,
-        'error',
-        'timing',
-        cue,
-        `第 ${cue.index} 条的起点与止点是同一个时间——零时长的字幕一帧都不会上屏`,
-      )
+      pushPerCue(findings, 'error', 'timing', cue, t('subtitle.timingZero', { cue: cue.index }))
     }
   }
 
@@ -455,7 +487,12 @@ function checkStructure(
         'error',
         'order',
         cur,
-        `第 ${cur.index} 条的开始（${shown(cur.start.value, 3, 'up')} 秒）比第 ${prev.index} 条的开始（${shown(prev.start.value, 3, 'down')} 秒）还早——文件顺序和时间顺序反了；播放器按文件顺序显示，画面会来回跳`,
+        t('subtitle.orderReversed', {
+          cue: cur.index,
+          start: shown(cur.start.value, 3, 'up'),
+          prevCue: prev.index,
+          prevStart: shown(prev.start.value, 3, 'down'),
+        }),
       )
     } else if (cur.start.value < prev.end.value) {
       pushPerCue(
@@ -463,43 +500,29 @@ function checkStructure(
         'error',
         'overlap',
         cur,
-        `第 ${prev.index} 条要到 ${shown(prev.end.value, 3, 'up')} 秒才结束，第 ${cur.index} 条在 ${shown(cur.start.value, 3, 'down')} 秒就出现了（叠了 ${shown(prev.end.value - cur.start.value, 3, 'up')} 秒）——两屏同时上字，或者后一条把前一条顶掉`,
+        t('subtitle.overlap', {
+          prevCue: prev.index,
+          prevEnd: shown(prev.end.value, 3, 'up'),
+          cue: cur.index,
+          start: shown(cur.start.value, 3, 'down'),
+          overlap: shown(prev.end.value - cur.start.value, 3, 'up'),
+        }),
       )
     }
   }
 
-  const glyphKinds: { re: RegExp; level: FindingLevel; name: string; tail: string }[] = [
-    {
-      re: REPLACEMENT_CHAR,
-      level: 'error',
-      name: '替换符 ',
-      tail: '——文件在那一处有一段没被认出来的字节，多半它根本不是 UTF-8；这几条上屏是方框或问号',
-    },
-    {
-      re: LONE_SURROGATE,
-      level: 'error',
-      name: '半个 emoji（落单代理项）',
-      tail: '——这种码位再往下走会被丢成 ?，屏幕上是残缺的字',
-    },
-    {
-      re: CONTROL_CHAR,
-      level: 'error',
-      name: '控制字符',
-      tail: '——台词里不该有 C0/C1 控制码；播放器把它当显示异常，有的直接截断这一行',
-    },
-    {
-      re: PRIVATE_USE,
-      level: 'warn',
-      name: '私有区码位',
-      tail: '——那是某个软件的图标字体，换个软件打开只剩空白；它不影响其余字幕上屏，所以只警告',
-    },
+  const glyphKinds: { re: RegExp; level: FindingLevel; key: MessageKey }[] = [
+    { re: REPLACEMENT_CHAR, level: 'error', key: 'subtitle.glyphReplacement' },
+    { re: LONE_SURROGATE, level: 'error', key: 'subtitle.glyphSurrogate' },
+    { re: CONTROL_CHAR, level: 'error', key: 'subtitle.glyphControl' },
+    { re: PRIVATE_USE, level: 'warn', key: 'subtitle.glyphPrivateUse' },
   ]
   for (const kind of glyphKinds) {
     const hits: number[] = []
     for (const cue of cues) {
       if (cue.lines.some((line) => kind.re.test(line))) hits.push(cue.index)
     }
-    pushAggregate(findings, kind.level, 'chars', cues, hits, ` 的台词里有${kind.name}${kind.tail}`)
+    pushAggregate(findings, kind.level, 'chars', cues, hits, kind.key)
   }
 
   const blank: number[] = []
@@ -507,7 +530,7 @@ function checkStructure(
     if (cue.lines.length === 0) blank.push(cue.index)
   }
   // 空台词不拦路：自家产物里它可能是一段故意留白的空档，内容没坏
-  pushAggregate(findings, 'warn', 'empty', cues, blank, ' 没有时间行下面的台词——那一处是一段空档，不占屏但交付时会被问')
+  pushAggregate(findings, 'warn', 'empty', cues, blank, 'subtitle.emptyCue')
 }
 
 // ——— L2 排版层（阈值与出处都来自档位）——————————————————————————————————
@@ -519,16 +542,14 @@ interface Violation {
   message: string
 }
 
-/** 关掉某条的理由不能只写「没判」，要说清为什么这条值得关掉 */
-const OFF_REASON: Record<RuleId, string> = {
-  linesPerCue: '这一档把 level 写成了 off。',
-  charsPerLine: '这一档把 level 写成了 off。',
-  cueDuration: '这一档把 level 写成了 off。',
-  readingSpeed: '这一档把 level 写成了 off。',
-  minGap:
-    '这一档把 level 写成了 off：应用的轴只保证「数组序＝时间序、相邻不重叠」，不保证留了间隙，判它会把自家合法产物报成红。',
-  frameGrid:
-    '这一档把 level 写成了 off：帧格那条是广电规范 9.3 引出来的，Netflix 口径没有对应条文；要判它还得显式给 --fps。',
+/** 关掉某条的理由不能只写「没判」，要说清为什么这条值得关掉（前四条同一句，存键不存句子，理由同上） */
+const OFF_REASON: Record<RuleId, MessageKey> = {
+  linesPerCue: 'subtitle.off.default',
+  charsPerLine: 'subtitle.off.default',
+  cueDuration: 'subtitle.off.default',
+  readingSpeed: 'subtitle.off.default',
+  minGap: 'subtitle.off.minGap',
+  frameGrid: 'subtitle.off.frameGrid',
 }
 
 /** 跨行不加额外字符：CPS 数的是上屏字符，那个换行本身不上屏 */
@@ -568,7 +589,7 @@ function layoutViolations(
             cue: cue.index,
             line: quote.line,
             detail: quote.detail,
-            message: `第 ${cue.index} 条上屏 ${cue.lines.length} 行，本档上限 ${max} 行`,
+            message: t('subtitle.overLines', { cue: cue.index, lines: cue.lines.length, max }),
           })
         }
       }
@@ -586,7 +607,12 @@ function layoutViolations(
             cue: cue.index,
             line: quote.line,
             detail: quote.detail,
-            message: `第 ${cue.index} 条第 ${position + 1} 行 ${count} 字，本档上限 ${max} 字`,
+            message: t('subtitle.overChars', {
+              cue: cue.index,
+              line: position + 1,
+              count,
+              max,
+            }),
           })
         })
       }
@@ -605,14 +631,22 @@ function layoutViolations(
             cue: cue.index,
             line: cue.line || undefined,
             detail: cue.timing || undefined,
-            message: `第 ${cue.index} 条只停留 ${shown(duration, 3, 'down')} 秒，本档下限 ${min} 秒`,
+            message: t('subtitle.shortCue', {
+              cue: cue.index,
+              seconds: shown(duration, 3, 'down'),
+              min,
+            }),
           })
         } else if (duration > max) {
           hits.push({
             cue: cue.index,
             line: cue.line || undefined,
             detail: cue.timing || undefined,
-            message: `第 ${cue.index} 条停了 ${shown(duration, 3, 'up')} 秒，本档上限 ${max} 秒`,
+            message: t('subtitle.longCue', {
+              cue: cue.index,
+              seconds: shown(duration, 3, 'up'),
+              max,
+            }),
           })
         }
       }
@@ -632,7 +666,13 @@ function layoutViolations(
             cue: cue.index,
             line: quote.line,
             detail: quote.detail,
-            message: `第 ${cue.index} 条 ${chars} 字摊在 ${shown(duration, 3, 'down')} 秒里是 ${shown(speed, 2, 'up')} 字每秒，本档上限 ${max} 字每秒`,
+            message: t('subtitle.fastReading', {
+              cue: cue.index,
+              chars,
+              seconds: shown(duration, 3, 'down'),
+              speed: shown(speed, 2, 'up'),
+              max,
+            }),
           })
         }
       }
@@ -652,7 +692,12 @@ function layoutViolations(
             cue: cur.index,
             line: cur.line || undefined,
             detail: cur.timing || undefined,
-            message: `第 ${prev.index} 条结束到第 ${cur.index} 条开始只隔 ${shown(gap, 3, 'up')} 秒，本档要求不小于 ${min} 秒`,
+            message: t('subtitle.smallGap', {
+              prevCue: prev.index,
+              cue: cur.index,
+              gap: shown(gap, 3, 'up'),
+              min,
+            }),
           })
         }
       }
@@ -676,7 +721,11 @@ function layoutViolations(
       if (off === 0) return []
       return [
         {
-          message: `${fps} fps 下有 ${off} 个落点不在帧格上，最远差 ${shown(worstMs, 1, 'up')} 毫秒（烧进画面时这些落点会被挪到最近的帧上，挪动不超过半帧）`,
+          message: t('subtitle.offGrid', {
+            fps,
+            count: off,
+            ms: shown(worstMs, 1, 'up'),
+          }),
         },
       ]
     }
@@ -695,13 +744,19 @@ function emitLayout(
   if (violations.length === 0) return
   if (level === 'info') {
     // info 就是一条汇总：这正是 vv-default 那种「只报数、不拦路」的档位的实现方式
-    const examples = violations.slice(0, 3).map((violation) => violation.message).join('；')
-    const more = violations.length > 3 ? `；其余 ${violations.length - 3} 处同类` : ''
+    const examples = violations.slice(0, 3).map((violation) => violation.message).join(t('ui.join.semi'))
+    const more = violations.length > 3 ? t('subtitle.moreExamples', { count: violations.length - 3 }) : ''
     findings.push({
       layer: 'L2',
       level: 'info',
       rule: ruleId,
-      message: `${RULE_LABEL[ruleId]}：${violations.length} 处越线（${examples}${more}）——这一档按提示计，不拦路。依据：${spec.cite}`,
+      message: t('subtitle.infoSummary', {
+        label: ruleLabel(ruleId),
+        count: violations.length,
+        examples,
+        more,
+        cite: spec.cite,
+      }),
     })
     return
   }
@@ -710,7 +765,7 @@ function emitLayout(
       layer: 'L2',
       level,
       rule: ruleId,
-      message: `${violation.message} —— 依据：${spec.cite}`,
+      message: t('subtitle.withBasis', { message: violation.message, cite: spec.cite }),
     }
     if (violation.cue !== undefined) finding.cue = violation.cue
     if (violation.line !== undefined) finding.line = violation.line
@@ -731,19 +786,18 @@ function checkLayout(
     const spec = preset.rules[ruleId]
     const level: RuleLevel = spec.level
     if (level === 'off') {
-      skipped.push({ rule: ruleId, label: RULE_LABEL[ruleId], reason: OFF_REASON[ruleId] })
+      skipped.push({ rule: ruleId, label: ruleLabel(ruleId), reason: t(OFF_REASON[ruleId]) })
       continue
     }
     if (ruleId === 'frameGrid' && fps === null) {
       skipped.push({
         rule: ruleId,
-        label: RULE_LABEL[ruleId],
-        reason:
-          '没给 --fps：字幕文件里没有帧率，这条跑不起来（规范那句「误差不大于三帧」是对着原片量的，离线判不了）',
+        label: ruleLabel(ruleId),
+        reason: t('subtitle.noFpsSkip'),
       })
       continue
     }
-    checked.push(RULE_LABEL[ruleId])
+    checked.push(ruleLabel(ruleId))
     emitLayout(findings, ruleId, spec, level, layoutViolations(ruleId, spec, cues, fps))
   }
 }
@@ -793,6 +847,10 @@ export function checkSegments(
 }
 
 // ——— 给人看的排版 ——————————————————————————————————————————————————
+//
+// 这一段是 `vv check` 打到自己标准输出的那份报告骨架，按 `src/i18n/tables/spec.ts` 头部第三条口径
+// **留在中文里**：那份 stdout 是脚本与 agent 的解析接口（`tests/vvCli.test.ts` 按整行对账），不是界面。
+// 只有这里读到的 `label`／`checked`／`skipped` 来自字典——CLI 从不设语言，core 那侧恒为中文（#256）。
 
 const LEVEL_MARK: Record<FindingLevel, string> = { error: '错误', warn: '警告', info: '提示' }
 
@@ -863,7 +921,7 @@ export function renderReport(report: CheckReport, file?: string): string {
   out.push('', '这一档每条阈值的来路（报错里的「依据」就是这张表，它不是官方红线）：')
   for (const ruleId of cited) {
     const spec = report.preset.rules[ruleId]
-    out.push(`  · ${RULE_LABEL[ruleId]} ${knobText(ruleId, spec)} —— ${spec.cite}`)
+    out.push(`  · ${ruleLabel(ruleId)} ${knobText(ruleId, spec)} —— ${spec.cite}`)
     out.push(`      ${spec.source}`)
     if (spec.counting) out.push(`      数法：${spec.counting}`)
   }

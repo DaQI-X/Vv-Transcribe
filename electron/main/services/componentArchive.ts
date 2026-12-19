@@ -20,6 +20,7 @@ import { mkdir, open } from 'node:fs/promises'
 import { createGunzip } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
+import { t } from '../../../src/i18n/core'
 
 const BLOCK = 512
 
@@ -70,7 +71,7 @@ function numeric(header: Buffer, start: number, len: number, what: string): numb
   if (raw === '') return 0
   const hex = raw.startsWith('0x') || raw.startsWith('-0x')
   const value = hex ? Number.parseInt(raw, 16) : Number.parseInt(raw, 8)
-  if (!Number.isFinite(value) || value < 0) throw new ArchiveError(`${what} 字段读不出数值（"${raw}"）`)
+  if (!Number.isFinite(value) || value < 0) throw new ArchiveError(t('main.comp.arc.badNumber', { field: what, raw }))
   return value
 }
 
@@ -78,13 +79,11 @@ function numeric(header: Buffer, start: number, len: number, what: string): numb
 function checkHeaderChecksum(header: Buffer): void {
   const stated = field(header, 148, 8)
   const statedValue = Number.parseInt(stated || '0', 8)
-  if (!Number.isFinite(statedValue)) throw new ArchiveError(`头部校验和字段不合法（"${stated}"）`)
+  if (!Number.isFinite(statedValue)) throw new ArchiveError(t('main.comp.arc.badChecksumField', { stated }))
   let sum = 0
   for (let i = 0; i < BLOCK; i++) sum += i >= 148 && i < 156 ? 0x20 : header[i]
   if (sum !== statedValue) {
-    throw new ArchiveError(
-      `头部校验和不匹配（算得 ${sum}，头部写着 ${statedValue}）——归档损坏或被人改过`
-    )
+    throw new ArchiveError(t('main.comp.arc.checksumMismatch', { computed: sum, stated: statedValue }))
   }
 }
 
@@ -130,9 +129,7 @@ class BlockReader {
         // gzip 流半路断（下载被截断、归档本身坏了）时 zlib 抛的是 "unexpected end of file" 这类原话，
         // 直接冒到界面上像程序自己坏了，得换成「这份包不完整，重新下载」
         const message = err instanceof Error ? err.message : String(err)
-        throw new ArchiveError(
-          `归档读不下去了（${message}）。多半是没下完或包本身坏了，重新下载一次`
-        )
+        throw new ArchiveError(t('main.comp.arc.readAbort', { reason: message }))
       }
       if (step.done) return false
       const chunk = step.value as Buffer
@@ -201,7 +198,7 @@ export async function extractTarGz(
   let pendingName: string | null = null
 
   for (;;) {
-    if (options.signal?.aborted) throw new ArchiveError('解包已取消')
+    if (options.signal?.aborted) throw new ArchiveError(t('main.comp.arc.canceled'))
     if (!(await src.ensure(BLOCK))) break
     const header = src.take(BLOCK)
     // 全零块是归档结束标记；尾部还可能补到 10240 的倍数，所以见到第一个零块就停
@@ -217,7 +214,7 @@ export async function extractTarGz(
     pendingName = null
 
     if (typeflag === 'L' || typeflag === 'K' || typeflag === 'x' || typeflag === 'g') {
-      if (!(await src.ensure(padded))) throw new ArchiveError('归档在扩展头处被截断')
+      if (!(await src.ensure(padded))) throw new ArchiveError(t('main.comp.arc.truncatedExt'))
       const data = src.take(size)
       await src.skip(padded - size)
       if (typeflag === 'L') pendingName = data.toString('utf8').replace(/\0+$/g, '')
@@ -231,7 +228,7 @@ export async function extractTarGz(
     if (typeflag === '5') {
       await src.skip(padded)
       const rel = normalizeName(rawName)
-      if (rel === null) throw new ArchiveError(`归档里的目录名不合法：${JSON.stringify(rawName)}`)
+      if (rel === null) throw new ArchiveError(t('main.comp.arc.badDirName', { name: JSON.stringify(rawName) }))
       // rel 为空就是 bsdtar 打「./」时那条根目录项，指向目标目录本身，不必建也不能建
       if (rel !== '') await mkdir(join(root, rel), { recursive: true })
       continue
@@ -239,25 +236,25 @@ export async function extractTarGz(
 
     if (typeflag !== '0' && typeflag !== '\0' && typeflag !== '7') {
       throw new ArchiveError(
-        `归档里有不支持的条目类型「${typeflag}」（${JSON.stringify(rawName)}）。只接受普通文件与目录，链接和设备文件一律拒绝`
+        t('main.comp.arc.badType', { type: typeflag, name: JSON.stringify(rawName) })
       )
     }
 
     const rel = normalizeName(prefix ? `${prefix}/${rawName}` : rawName)
     if (rel === null || rel === '') {
-      throw new ArchiveError(`归档里的文件名不合法：${JSON.stringify(rawName)}`)
+      throw new ArchiveError(t('main.comp.arc.badFileName', { name: JSON.stringify(rawName) }))
     }
     if (entries.length + 1 > maxFiles) {
-      throw new ArchiveError(`归档里的文件数超过 ${maxFiles} 个上限`)
+      throw new ArchiveError(t('main.comp.arc.tooManyFiles', { max: maxFiles }))
     }
     if (totalBytes + size > maxBytes) {
       throw new ArchiveError(
-        `归档解出来的体积超过 ${(maxBytes / 1e6).toFixed(0)}MB 上限，拒绝继续写盘`
+        t('main.comp.arc.tooBig', { limit: `${(maxBytes / 1e6).toFixed(0)}MB` })
       )
     }
     const abs = resolve(root, rel)
     if (abs !== root && !abs.startsWith(root + sep)) {
-      throw new ArchiveError(`归档里的路径跑出了目标目录：${JSON.stringify(rel)}`)
+      throw new ArchiveError(t('main.comp.arc.escapePath', { path: JSON.stringify(rel) }))
     }
 
     entries.push({ path: rel, bytes: size })
@@ -272,7 +269,7 @@ export async function extractTarGz(
       let written = 0
       while (written < size) {
         const want = Math.min(size - written, 1 << 20)
-        if (!(await src.ensure(want))) throw new ArchiveError(`归档在 ${rel} 处被截断`)
+        if (!(await src.ensure(want))) throw new ArchiveError(t('main.comp.arc.truncatedAt', { file: rel }))
         const chunk = src.take(want)
         await handle.write(chunk)
         sha?.update(chunk)
@@ -287,7 +284,7 @@ export async function extractTarGz(
       }
       const padding = padded - size
       if (padding > 0 && !(await src.skip(padding))) {
-        throw new ArchiveError(`归档在 ${rel} 的填充处被截断`)
+        throw new ArchiveError(t('main.comp.arc.padTruncated', { file: rel }))
       }
     } finally {
       await handle.close()
@@ -302,11 +299,12 @@ export async function extractTarGz(
   const mismatches: string[] = []
   for (const [rel, want] of Object.entries(expected)) {
     const got = hashes.get(rel)
-    if (got === undefined) mismatches.push(`${rel}（归档里没有这个文件）`)
+    if (got === undefined) mismatches.push(t('main.comp.arc.missKeyFile', { file: rel }))
     else if (got !== want)
-      mismatches.push(`${rel}（${got.slice(0, 12)}… ≠ ${want.slice(0, 12)}…）`)
+      mismatches.push(t('main.comp.arc.digestMismatch', { file: rel, got: got.slice(0, 12), want: want.slice(0, 12) }))
   }
-  if (mismatches.length > 0) throw new ArchiveError(`关键文件校验不通过：${mismatches.join('；')}`)
+  if (mismatches.length > 0)
+    throw new ArchiveError(t('main.comp.arc.keyCheckFailed', { problems: mismatches.join(t('main.comp.joinSemi')) }))
 
   // 收尾必报一次：129MB 里最后一段可能不足 4MB，不补这一下界面就停在 96% 上
   options.onProgress?.(totalBytes, total || totalBytes)

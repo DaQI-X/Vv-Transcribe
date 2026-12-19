@@ -68,6 +68,9 @@ export async function readAgentEndpoint(dir: string): Promise<AgentEndpointRead>
     return { status: 'invalid', reason: err instanceof Error ? err.message : String(err) }
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    // 这三句 `reason` 只有 CLI 一个读者（`electron/cli/vv.ts` 的 `explainEndpoint` → stderr），
+    // 不进应用界面，按 #256 的口径属于 CLI stdout/stderr 那本账之外，留中文不动（见 src/i18n/zh.ts 头部）。
+    // 将来若有界面通道要回读它，再挪进 `src/i18n/tables/mainMisc.ts`。
     return { status: 'invalid', reason: '文件内容不是一个 JSON 对象' }
   }
   const { port, token } = parsed as Record<string, unknown>

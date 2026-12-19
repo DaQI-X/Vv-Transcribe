@@ -21,6 +21,9 @@
  */
 import { ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { logger } from '../services/logger'
+// 相对路径不是笔误：electron 那三个构建入口各自的 vite 配置没带 `@` 别名（别名只在根上给渲染层用），
+// 而 tsconfig.electron.json 的 lib 没有 DOM，所以只能引 src/i18n 的 core 那层。见 settingsService 同款注释。
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'IPC'
 
@@ -36,11 +39,15 @@ export type FailValue<Args extends unknown[] = unknown[]> = (
   ...args: Args
 ) => unknown
 
-/** 跨 IPC 只带这一句：Error.message 优先，非 Error 的抛出物原样转字符串 */
+/**
+ * 跨 IPC 只带这一句：Error.message 优先，非 Error 的抛出物原样转字符串。
+ * 这里的句子已经是「按当前界面语言选出来的」——服务层抛的那句中文要翻，得在它自己那一层
+ * 查字典（见 `src/i18n/core`），而不是把键名递到渲染层再拼。
+ */
 function toMessage(err: unknown): string {
   if (err instanceof Error) return err.message || err.name
   const text = String(err)
-  return text && text !== '[object Object]' ? text : '操作失败'
+  return text && text !== '[object Object]' ? text : t('ipc.failFallback')
 }
 
 /** 已有 `{ ok, error }` 形状的通道用这一份 */

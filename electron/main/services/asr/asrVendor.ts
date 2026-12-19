@@ -30,6 +30,8 @@
  */
 import { formatBytes } from '../../../../src/utils/formatBytes'
 import { appendApiPath } from '../apiPath'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）
+import { t } from '../../../../src/i18n/core'
 
 /** 界面上「厂商」那格的取值；`openai` 同时是「留空／不认识」的落点 */
 export type AsrVendorId = 'openai' | 'minimax' | 'iflytek'
@@ -47,11 +49,22 @@ export function normalizeAsrVendor(raw: unknown): AsrVendorId {
   return VENDOR_IDS.includes(value) ? (value as AsrVendorId) : 'openai'
 }
 
-/** 界面上说「这一套是哪家」时用的名字（`minimax` 这种 id 用户不认） */
+/**
+ * 界面上说「这一套是哪家」时用的名字（`minimax` 这种 id 用户不认）
+ *
+ * 名字读的是渲染层同一批键（`profile.vendor.*`，住在 `src/i18n/tables/settings.ts`）：
+ * `tests/asrVendor.test.ts:327/:341` 拿它与 `profileSpec` 的 `uiLabel` 做**同字对账**，
+ * 两边指向同一个键，这条对账在中英文档下都成立——比各存一份中文然后比字面强，因为翻一侧忘另一侧
+ * 正是那张表要拦的漂移。`minimax` 是品牌原名，两种语言都写作 MiniMax，不进字典。
+ */
 export const ASR_VENDOR_NAMES: Record<AsrVendorId, string> = {
-  openai: 'OpenAI 兼容接口',
+  get openai() {
+    return t('profile.vendor.openai')
+  },
   minimax: 'MiniMax',
-  iflytek: '讯飞（录音文件转写大模型版）',
+  get iflytek() {
+    return t('profile.vendor.iflytek')
+  },
 }
 
 /**
@@ -119,6 +132,9 @@ export interface AsrRequestInput {
 export function buildAsrRequest(rawVendor: unknown, input: AsrRequestInput): AsrRequestShape {
   const vendor = normalizeAsrVendor(rawVendor)
   if (vendor === 'iflytek') {
+    // 这一句留中文：它讲的是「调用方用错了函数」这种开发期契约，整句的价值就在点名
+    // buildAsrRequest / runIflytekOrderFlow 两个代码标识符上，翻成英文那两个词照旧是拉丁字母，
+    // 用户读到也换不来任何出路。tests/asrVendor.test.ts:295 按 /runIflytekOrderFlow/ 回读，不受影响
     throw new Error('讯飞转写不走 buildAsrRequest，请用 iflytekAsr.ts 的 runIflytekOrderFlow')
   }
   const model = input.model.trim() || ASR_VENDOR_DEFAULT_MODEL[vendor]
@@ -181,9 +197,14 @@ const VENDOR_FILE_LIMITS: Record<AsrVendorId, VendorFileLimits> = {
  * 300 分钟没人读得下去，而讯飞那条上限正好是 5 小时。
  * 小时位**向上**取整，理由见调用点那句注释；分钟位原样输出，
  * 所以调用方必须先自己把秒换成整数分钟（上限向下、这一份向上，两边方向不同，见调用点）。
+ *
+ * 单位走字典，数字与单位之间的空格留在这里的模板里——`tests/asrVendor.test.ts` 按拼好后的
+ * 「只收 8 分钟以内」「这一份是 6 小时」回读，中文值与原来逐字相同，所以那几条断言在中文档照过。
  */
 function humanDuration(minutes: number): string {
-  return minutes >= 60 ? `${Math.ceil(minutes / 60)} 小时` : `${minutes} 分钟`
+  return minutes >= 60
+    ? `${Math.ceil(minutes / 60)} ${t('main.asr.unitHours')}`
+    : `${minutes} ${t('main.asr.unitMinutes')}`
 }
 
 /**
@@ -198,7 +219,11 @@ export function asrFileProblem(
   const limits = VENDOR_FILE_LIMITS[vendor]
   const name = ASR_VENDOR_NAMES[vendor]
   if (limits.maxBytes !== undefined && input.bytes > limits.maxBytes) {
-    return `${name} 单次转写上传上限 ${formatBytes(limits.maxBytes)}，这一份音频是 ${formatBytes(input.bytes)}`
+    return t('main.asr.fileTooBig', {
+      name,
+      max: formatBytes(limits.maxBytes),
+      size: formatBytes(input.bytes),
+    })
   }
   if (limits.maxSeconds !== undefined && input.seconds !== undefined && input.seconds > limits.maxSeconds) {
     // 这份自己多长要**向上**取整：501 秒四舍五入是 8 分钟，于是那句变成「只收 8 分钟，这一份是 8 分钟」——
@@ -208,13 +233,16 @@ export function asrFileProblem(
     // 上限那一头方向相反，必须**向下**：MiniMax 写的是 500 秒（＝8 分 20 秒），ceil 会念成「只收 9 分钟」，
     // 于是一个 8 分 40 秒的用户看到「只收 9 分钟以内，这一份是 9 分钟」——像是我们拦错了。
     // 说 8 分钟顶多保守 20 秒，说 9 分钟是把对方会拒的那一段说成能收。
-    return (
-      `${name} 单次转写只收 ${humanDuration(Math.floor(limits.maxSeconds / 60))}以内的音频，` +
-      `这一份是 ${humanDuration(Math.ceil(input.seconds / 60))}。` +
-      (vendor === 'iflytek'
-        ? '这一家已经是「上传换订单号再轮询」的异步接口，5 小时就是它的硬上限，超过只能先把音频切开分几次转'
-        : '这一家没有长音频异步接口可用，或改用支持分段上传的服务')
-    )
+    // ⚠️ 这两条尾巴是**分支判别**，不是修辞：讯飞那一家本身就是异步接口，对它说
+    // 「没有长音频异步接口可用」是句假话（tests/asrVendor.test.ts:308/:309 与 :316 就是钉这一点的）。
+    // 所以它们各占一键，中文值与原来逐字相同。
+    return t('main.asr.fileTooLong', {
+      name,
+      max: humanDuration(Math.floor(limits.maxSeconds / 60)),
+      mine: humanDuration(Math.ceil(input.seconds / 60)),
+      tail:
+        vendor === 'iflytek' ? t('main.asr.fileTooLongAsync') : t('main.asr.fileTooLongNoAsync'),
+    })
   }
   return null
 }

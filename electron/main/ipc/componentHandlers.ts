@@ -22,6 +22,7 @@ import { hasActiveTTSSynthesis } from '../services/ttsService'
 import { isLocalTtsEngineRunning } from '../services/localTtsEngine'
 import { isLocalEngineRunning as isLocalAsrEngineRunning } from '../services/asrServiceManager'
 import { logger } from '../services/logger'
+import { t } from '../../../src/i18n/core'
 import { failOkError, ipcHandle } from './guard'
 
 /** 进度推送通道名，preload 与渲染层按这个订阅 */
@@ -61,7 +62,7 @@ export function registerComponentHandlers() {
   ipcHandle(
     'component:install',
     async (event, id: unknown) => {
-      if (typeof id !== 'string') return { ok: false, error: '组件 id 必须是字符串' }
+      if (typeof id !== 'string') return { ok: false, error: t('main.comp.badId') }
       const onProgress = (p: ComponentProgress) => {
         if (!event.sender.isDestroyed()) event.sender.send(PROGRESS_CHANNEL, p)
       }
@@ -74,8 +75,8 @@ export function registerComponentHandlers() {
   ipcHandle(
     'component:cancel',
     (_event, id: unknown) => {
-      if (typeof id !== 'string') return { ok: false, error: '组件 id 必须是字符串' }
-      if (!cancelInstall(id)) return { ok: false, error: '这个组件现在没有在下载' }
+      if (typeof id !== 'string') return { ok: false, error: t('main.comp.badId') }
+      if (!cancelInstall(id)) return { ok: false, error: t('components.toast.notDownloading') }
       logger.userAction('Component install canceled', { id })
       return { ok: true, error: null }
     },
@@ -85,7 +86,7 @@ export function registerComponentHandlers() {
   ipcHandle(
     'component:remove',
     (_event, id: unknown) => {
-      if (typeof id !== 'string') return { ok: false, error: '组件 id 必须是字符串' }
+      if (typeof id !== 'string') return { ok: false, error: t('main.comp.badId') }
       logger.userAction('Component removal requested', { id })
       return removeComponent(id)
     },

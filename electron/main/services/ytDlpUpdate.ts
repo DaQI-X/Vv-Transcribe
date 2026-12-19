@@ -21,6 +21,7 @@ import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { net } from 'electron'
 import { formatBytes } from '../../../src/utils/formatBytes'
+import { t, type MessageKey } from '../../../src/i18n/core'
 import { logger } from './logger'
 import {
   EARLY_BUDGET,
@@ -88,7 +89,7 @@ const VERSION_RE = /^\d{4}\.\d{1,2}\.\d{1,2}(?:\.\d+)?$/
 const ASSET_RE = /^[A-Za-z0-9._-]+$/
 const SHA256_RE = /^[0-9a-f]{64}$/
 
-const NETWORK_HINT = '连不上更新服务器（多为国内直连 GitHub 过慢或被拦所致），可开启网络加速后重试'
+const NETWORK_HINT: MessageKey = 'main.ytdlp.networkHint'
 
 /** 清单里本机这一条 */
 interface ManifestEntry {
@@ -166,26 +167,26 @@ function manifestKey(): string {
 
 /** 网络回来的 JSON 一律当外部输入对待：逐字段验，任何一条不合规矩就整份拒绝 */
 function pickEntry(raw: unknown, key: string): ManifestEntry {
-  if (raw === null || typeof raw !== 'object') throw new Error('更新清单不是一个对象')
+  if (raw === null || typeof raw !== 'object') throw new Error(t('main.ytdlp.notObject'))
   const manifest = raw as Record<string, unknown>
-  if (manifest.component !== 'yt-dlp') throw new Error('更新清单的 component 不是 yt-dlp')
+  if (manifest.component !== 'yt-dlp') throw new Error(t('main.ytdlp.wrongComponent'))
   if (typeof manifest.version !== 'string' || !VERSION_RE.test(manifest.version)) {
-    throw new Error('更新清单里的版本号不合规矩（应为 yt-dlp 的日历版本号）')
+    throw new Error(t('main.ytdlp.badVersion'))
   }
   const assets = manifest.assets
-  if (assets === null || typeof assets !== 'object') throw new Error('更新清单缺少 assets')
+  if (assets === null || typeof assets !== 'object') throw new Error(t('main.ytdlp.noAssets'))
   const entry = (assets as Record<string, unknown>)[key]
   if (entry === null || typeof entry !== 'object')
-    throw new Error(`更新清单没有 ${key} 这一条，这个平台没有对应的更新包`)
+    throw new Error(t('main.ytdlp.noEntry', { key }))
   const { upstream, sha256, bytes } = entry as Record<string, unknown>
   if (typeof upstream !== 'string' || !ASSET_RE.test(upstream)) {
-    throw new Error(`更新清单里 ${key} 的资产名不合法`)
+    throw new Error(t('main.ytdlp.badAsset', { key }))
   }
   if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) {
-    throw new Error(`更新清单里 ${key} 的 sha256 不是 64 位小写十六进制`)
+    throw new Error(t('main.ytdlp.badSha', { key }))
   }
   if (typeof bytes !== 'number' || !Number.isInteger(bytes) || bytes <= 0) {
-    throw new Error(`更新清单里 ${key} 的体积不是正整数`)
+    throw new Error(t('main.ytdlp.badBytes', { key }))
   }
   return { version: manifest.version, asset: upstream, sha256, bytes }
 }
@@ -214,7 +215,9 @@ async function fetchJson(url: string): Promise<unknown> {
         'User-Agent': 'vv-transcribe',
       },
     })
-    if (!res.ok) throw new Error(`更新服务器返回 ${res.status}`)
+    // 判定不在那句话里：fetchEntry 看的是 err.status。以前它拿正则从中文句子里抠码，
+    // 而那句又原样进界面——#256 之后句子跟语言走，靠字面判就会在英文档静默不换域名
+    if (!res.ok) throw new ServerHttpError(res.status, t('main.ytdlp.serverHttp', { status: res.status }))
     return await res.json()
   } finally {
     clearTimeout(timer)
@@ -231,25 +234,27 @@ const NETWORK_ERROR_RE =
 
 /** 两个域名都失败时把两次的原因都带上，否则「连不上」这种话用户没法判断是网还是清单 */
 async function fetchEntry(key: string): Promise<ManifestEntry> {
-  const failures: string[] = []
+  // status 只有服务器亲口报的 HTTP 码才有，网络错误没有：那一位就是「要不要换域名再试」
+  const failures: Array<{ message: string; status?: number }> = []
   for (const url of manifestUrls()) {
     try {
       return pickEntry(await fetchJson(url), key)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      failures.push(message)
+      const status = err instanceof ServerHttpError ? err.status : undefined
+      failures.push({ message, status })
       logger.warn(TAG, 'manifest fetch failed', { url, message })
       // 结构不合规矩是清单本身的问题，换域名再读一遍还是同一份文件，直接停
-      if (!/更新服务器返回\s*(4\d{2}|5\d{2})/.test(message) && !NETWORK_ERROR_RE.test(message))
-        break
+      if (status === undefined && !NETWORK_ERROR_RE.test(message)) break
     }
   }
   // 「开网络加速」只对网络失败有意义：404 是服务器答得清清楚楚「这份清单不在」，
   // 挂上加速照样 404，那句话会把人引去查自己家的网（本机实测：清单还没合进 main 时就是两次 404）
-  const allNetwork = failures.every((message) => NETWORK_ERROR_RE.test(message))
-  const detail = failures.length === 1 ? failures[0] : `两个入口分别：${failures.join(' / ')}`
+  const allNetwork = failures.every((failure) => NETWORK_ERROR_RE.test(failure.message))
+  const lines = failures.map((failure) => failure.message)
+  const detail = lines.length === 1 ? lines[0] : t('main.ytdlp.twoEntrances', { list: lines.join(' / ') })
   if (failures.length === 1 && !allNetwork) throw new Error(detail)
-  throw new Error(`${allNetwork ? NETWORK_HINT : '更新清单读取失败'}（${detail}）`)
+  throw new Error(t('main.ytdlp.failDetail', { lead: allNetwork ? t(NETWORK_HINT) : t('main.ytdlp.readFailed'), detail }))
 }
 
 /** 逐段按数字比，字符串比会把 2026.10.9 判成比 2026.10.21 新 */
@@ -294,7 +299,7 @@ export async function applyYtDlpUpdate(
   if (hasActiveMediaDownload()) {
     return {
       success: false,
-      error: '有链接正在解析，等它结束后再更新组件（Windows 上运行中的程序文件改不动）',
+      error: t('main.ytdlp.busy'),
     }
   }
 
@@ -329,7 +334,7 @@ export async function applyYtDlpUpdate(
       return {
         success: false,
         systemSettingsHint: true,
-        error: '组件文件没能写入或运行，请到「系统设置 → 隐私与安全性」允许 Vv Transcribe 后重试',
+        error: t('main.ytdlp.privacyRetry'),
       }
     }
     return { success: false, error: message }
@@ -338,6 +343,20 @@ export async function applyYtDlpUpdate(
 
 /** 某个源亲口说「这一版里没有这份件」——对它的重跑只会再拿到同一个 404，不该兜回 */
 class AbsentAtSource extends Error {}
+
+/**
+ * 更新清单那个地址回了个 HTTP 状态码。带 status 是为了让 fetchEntry 不必拿正则去抠
+ * 给人看的那句话（`componentService` 里 `ManifestHttpError` 同一个理由：句子翻成英文之后，
+ * 按字面判的「该不该换域名」会在英文档静默失效）。
+ */
+class ServerHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
 
 /**
  * 最后一棒的预算：沿用 #407 那份不设快刀的耐心阈值，只把硬上限收在本文件原本那句 20 分钟
@@ -361,7 +380,7 @@ export async function downloadToPartFile(
   entry: ManifestEntry,
   onProgress?: (p: YtDlpProgress) => void
 ): Promise<string> {
-  const problems: string[] = []
+  const problems: Array<{ message: string; fingerprint?: boolean }> = []
   const absent = new Set<string>()
   const delivered = new Set<string>()
   /** 某一棒抛的是 EACCES/EPERM 时把 errno 带出去，界面那颗「打开隐私设置」的按钮靠它才点得出来 */
@@ -376,14 +395,18 @@ export async function downloadToPartFile(
       const message = err instanceof Error ? err.message : String(err)
       if (err instanceof AbsentAtSource) absent.add(url)
       if (isExecBlocked(err)) blocked = (err as NodeJS.ErrnoException).code
-      problems.push(`${label}：${message}`)
+      problems.push({ message: t('main.comp.attemptProblem', { label, message }) })
       logger.warn(TAG, 'yt-dlp download attempt failed', { url, error: message })
       return false
     }
     if (taken.received !== entry.bytes) {
-      problems.push(
-        `${label}：下载不完整（收到 ${formatBytes(taken.received)} / 应有 ${formatBytes(entry.bytes)}）`
-      )
+      problems.push({
+        message: t('main.ytdlp.incomplete', {
+          label,
+          received: formatBytes(taken.received),
+          expected: formatBytes(entry.bytes),
+        }),
+      })
       return false
     }
     // 走到这里，这个源已经把整份文件交出来了：下面拒的是内容，不是链路，重跑它等于再赌一次
@@ -394,9 +417,14 @@ export async function downloadToPartFile(
         expected: entry.sha256,
         actual: taken.digest,
       })
-      problems.push(
-        `${label}：指纹和更新清单对不上（${taken.digest.slice(0, 12)}… ≠ ${entry.sha256.slice(0, 12)}…）`
-      )
+      problems.push({
+        fingerprint: true,
+        message: t('main.ytdlp.fingerprintManifest', {
+          label,
+          actual: taken.digest.slice(0, 12),
+          expected: entry.sha256.slice(0, 12),
+        }),
+      })
       return false
     }
     return true
@@ -418,20 +446,24 @@ export async function downloadToPartFile(
    */
   const first = urls[0]
   if (urls.length > 1 && !absent.has(first) && !delivered.has(first)) {
-    if (await take(first, LAST_LEG, '（换回官方源跑到底）')) return first
+    if (await take(first, LAST_LEG, t('main.ytdlp.retryOfficial'))) return first
   }
 
   /**
    * 「挂加速」只对链路有意义：指纹对不上是源上那份内容不对，网络再快拿回来的还是它
    * （判据同 fetchEntry 里那句「404 不套 NETWORK_HINT」）。
    */
-  const tail = problems.every((problem) => problem.includes('指纹'))
-    ? '（换网络不会让它对上）'
-    : '。可开启网络加速后重试'
+  const tail = problems.every((problem) => problem.fingerprint)
+    ? t('main.ytdlp.tailNoNetwork')
+    : t('main.ytdlp.tailAccelerate')
   const text =
     problems.length === 1
-      ? `${problems[0]}${tail}`
-      : `几个源都没取到 ${entry.asset}：${problems.join('；')}${tail}`
+      ? `${problems[0].message}${tail}`
+      : t('main.ytdlp.allFailed', {
+          asset: entry.asset,
+          problems: problems.map((problem) => problem.message).join(t('main.comp.joinSemi')),
+          tail,
+        })
   const err = new Error(text)
   if (blocked) (err as NodeJS.ErrnoException).code = blocked
   throw err
@@ -465,7 +497,7 @@ async function downloadOnce(
     }
   }, WATCHDOG_MS)
   const hardTimer = setTimeout(() => {
-    stalled = `约 ${formatBytes(entry.bytes)} 在 ${Math.round(budget.hardMs / 60_000)} 分钟内没下完`
+    stalled = t('main.ytdlp.hardStop', { size: formatBytes(entry.bytes), min: Math.round(budget.hardMs / 60_000) })
     controller.abort()
   }, budget.hardMs)
 
@@ -479,12 +511,12 @@ async function downloadOnce(
       // 只有 404 算「这个源亲口说没有」：上面兜回第一腿那条判据要靠它区分「重跑没意义」和「这棒没跑动」
       if (res.status === 404) {
         throw new AbsentAtSource(
-          `下载失败 ${res.status}（${entry.asset} 在 ${entry.version} 这一版里取不到？）`
+          t('main.ytdlp.notInRelease', { status: res.status, asset: entry.asset, version: entry.version })
         )
       }
-      throw new Error(`下载失败 ${res.status}（${hostOf(url)} 这一棒没取到文件）`)
+      throw new Error(t('main.ytdlp.legMissed', { status: res.status, host: hostOf(url) }))
     }
-    if (!res.body) throw new Error('下载响应没有内容')
+    if (!res.body) throw new Error(t('main.ytdlp.emptyBody'))
     const handle = await open(partFile, 'w')
     const reader = res.body.getReader()
     try {
@@ -512,11 +544,15 @@ async function downloadOnce(
     // 把它包成「请求没通到对端」就把「3 秒只进来 351KB」这条真判据弄丢了（顺序同 attemptDownload）
     if (stalled || (err as { name?: string })?.name === 'AbortError') {
       throw new Error(
-        `${stalled || '下载中断'}（已收到 ${formatBytes(received)} / 约 ${formatBytes(entry.bytes)}）`
+        t('main.ytdlp.recvTail', {
+          stalled: stalled || t('main.ytdlp.interrupted'),
+          received: formatBytes(received),
+          total: formatBytes(entry.bytes),
+        })
       )
     }
     const message = err instanceof Error ? err.message : String(err)
-    if (NETWORK_ERROR_RE.test(message)) throw new Error(`请求没通到对端（${message}）`)
+    if (NETWORK_ERROR_RE.test(message)) throw new Error(t('main.ytdlp.netFail', { reason: message }))
     throw err
   } finally {
     clearInterval(watchdog)
@@ -556,7 +592,7 @@ async function promotePartFile(
     return { success: true, version: applied, bytes: entry.bytes }
   }
 
-  const restoredText = hadPrevious ? '，已换回原来的副本' : '，已删除，安装包内置的那份仍然可用'
+  const restoredText = hadPrevious ? t('main.ytdlp.restoredSwap') : t('main.ytdlp.restoredDelete')
   if (hadPrevious) await rename(prevFile, target).catch(() => {})
   else await rm(target, { force: true }).catch(() => {})
   invalidateYtDlpProbes()
@@ -571,8 +607,8 @@ async function promotePartFile(
     systemSettingsHint: applied === null && process.platform === 'darwin',
     error:
       applied === null
-        ? `新版组件下载成功但没能运行${restoredText}。可能是系统拦住了它的执行，请到「系统设置 → 隐私与安全性」允许后再试`
-        : `新版组件下载后自报版本为 ${applied}，与更新清单的 ${entry.version} 不符${restoredText}`,
+        ? t('main.ytdlp.runFailRollback', { restored: restoredText })
+        : t('main.ytdlp.versionMismatch', { applied, expected: entry.version, restored: restoredText }),
   }
 }
 

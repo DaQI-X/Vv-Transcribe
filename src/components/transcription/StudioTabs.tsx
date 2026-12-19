@@ -8,8 +8,10 @@
 import { ArrowLeft, AudioLines, Eraser, Link2, Upload } from 'lucide-react'
 import { useTranscriptionStore } from '@/stores/useTranscriptionStore'
 import { useVoiceStudioStore } from '@/stores/useVoiceStudioStore'
+import { useI18n } from '@/i18n'
 
 export function StudioTabs() {
+  const { t } = useI18n()
   const tab = useVoiceStudioStore((s) => s.tab)
   const setTab = useVoiceStudioStore((s) => s.setTab)
   const clearDraft = useVoiceStudioStore((s) => s.clearDraft)
@@ -21,10 +23,10 @@ export function StudioTabs() {
   )
   // 输入框已经空了、试听也没东西时，这颗按钮按下去不改变任何事——那就别让它像能按
   const clearTitle = useVoiceStudioStore((s) => {
-    if (s.phase === 'running') return '配音正在跑，先取消或等它跑完'
-    if (s.source === 'subtitle') return '「从转写带入」的稿子来自转写结果，这里清的是本页的输入框，不动那份稿'
-    if (s.text.trim() === '' && !s.preview) return '输入框已经是空的'
-    return '清空输入框里的文稿（已经配好的那条轨不动）'
+    if (s.phase === 'running') return t('voice.tabs.clearRunning')
+    if (s.source === 'subtitle') return t('voice.tabs.clearFromTranscript')
+    if (s.text.trim() === '' && !s.preview) return t('voice.tabs.clearEmpty')
+    return t('voice.tabs.clearDraftTip')
   })
 
   if (tab === 'voice') {
@@ -35,7 +37,7 @@ export function StudioTabs() {
       <div className="voice-studio__back">
         <button className="transcript-editor__back-btn" onClick={() => setTab('file')}>
           <ArrowLeft size={14} />
-          <span>{hasFile ? '返回转写' : '返回首页'}</span>
+          <span>{hasFile ? t('voice.tabs.backToTranscript') : t('voice.tabs.backHome')}</span>
         </button>
         <button
           className="transcript-editor__back-btn"
@@ -44,7 +46,7 @@ export function StudioTabs() {
           title={clearTitle}
         >
           <Eraser size={14} />
-          <span>清空文稿</span>
+          <span>{t('voice.tabs.clearDraftBtn')}</span>
         </button>
       </div>
     )
@@ -55,24 +57,24 @@ export function StudioTabs() {
       {hasFile ? (
         <button className="upload-tab" onClick={() => setTab('file')}>
           <ArrowLeft size={14} />
-          <span>返回转写</span>
+          <span>{t('voice.tabs.backToTranscript')}</span>
         </button>
       ) : (
         <>
           <button className={`upload-tab ${tab === 'file' ? 'active' : ''}`} onClick={() => setTab('file')}>
             <Upload size={14} />
-            <span>本地文件</span>
+            <span>{t('voice.tabs.localFile')}</span>
           </button>
           <button className={`upload-tab ${tab === 'url' ? 'active' : ''}`} onClick={() => setTab('url')}>
             <Link2 size={14} />
-            <span>音视频链接</span>
+            <span>{t('voice.tabs.url')}</span>
           </button>
         </>
       )}
       {/* 走到这里 tab 只可能是 file/url，配音项必定是「还没进来」的状态，不需要 active 样式 */}
       <button className="upload-tab" onClick={() => setTab('voice')}>
         <AudioLines size={14} />
-        <span>字幕配音</span>
+        <span>{t('voice.tabs.voice')}</span>
       </button>
     </div>
   )

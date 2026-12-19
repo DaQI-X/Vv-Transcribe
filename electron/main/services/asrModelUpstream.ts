@@ -36,6 +36,8 @@ import { join } from 'node:path'
 import { componentsDir } from './userDataStore'
 import type { LocalModelTier } from './settingsService'
 import type { UpstreamModelFile, UpstreamModelSource } from './ttsModelUpstream'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）
+import { t } from '../../../src/i18n/core'
 
 export type { UpstreamModelFile, UpstreamModelSource }
 
@@ -118,13 +120,23 @@ export function hasAsrModelDownload(tier: string): tier is LocalModelTier {
  * hint 里不重复体积：那一格由表算（主进程按 files 的 bytes 合计报），写死了就会出现两个不同的数并排。
  */
 export const ASR_MODEL_ROW_TITLES: Record<LocalModelTier, { title: string; hint: string }> = {
+  // 两行都走 getter，不写成字面量：界面语言能运行期切，模块加载那一刻定死的字符串切档后就再也变不了
+  // （与 componentService 里 `get title() { return t(...) }` 那几行同一个写法）
   base: {
-    title: '快速档语音模型（base）',
-    hint: '本地转写用的 Whisper 权重，取自 HuggingFace 上游仓库里钉死的那个提交',
+    get title() {
+      return t('main.asr.modelRowBase')
+    },
+    get hint() {
+      return t('main.asr.modelHintBase')
+    },
   },
   small: {
-    title: '精准档语音模型（small）',
-    hint: '本地转写用的 Whisper 权重，比快速档准，取自 HuggingFace 上游仓库里钉死的那个提交',
+    get title() {
+      return t('main.asr.modelRowSmall')
+    },
+    get hint() {
+      return t('main.asr.modelHintSmall')
+    },
   },
 }
 

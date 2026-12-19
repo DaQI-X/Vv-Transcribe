@@ -43,6 +43,9 @@ import {
 import { normalizeTtsVendor, ttsVendorNeedsVoice } from '../services/ttsVendor'
 import { startAgentFacade, stopAgentFacade } from '../services/agentFacade'
 import { logger } from '../services/logger'
+// 这里每一句都是设置页直接显示的（saveError／error／agentNote／自检结论），所以在这生成的一站按界面语言取。
+// 相对路径：electron 那三个构建入口没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（见 guard.ts 同款注释）。
+import { t } from '../../../src/i18n/core'
 import { ipcHandle } from './guard'
 
 /** 保存档位改动后，本地引擎要不要重启、有没有重启成功 */
@@ -89,10 +92,15 @@ async function applyTierChange(before: LocalModelTier, after: LocalModelTier): P
   return (await restartLocalEngine()).ok ? 'done' : 'failed'
 }
 
-/** 除 done/not-needed 外都必须让用户看见：档位此刻其实还没吃到 */
-const TIER_RESTART_MESSAGE: Partial<Record<TierRestartOutcome, string>> = {
-  busy: '档位已保存，但有转写正在跑，重启引擎会中断它。等这次转写结束后点「重启本地引擎」，新档位才会生效',
-  failed: '档位已保存，但本地引擎没能自动重启。点「重启本地引擎」再试一次，成功后新档位才生效',
+/**
+ * 除 done/not-needed 外都必须让用户看见：档位此刻其实还没吃到。
+ * 原来是一张模块级常量表——语言要到 settingsService 读盘那一刻才写进 core，常量会把缺档中文冻住，
+ * 所以改成现取。
+ */
+function tierRestartMessage(outcome: TierRestartOutcome): string | null {
+  if (outcome === 'busy') return t('main.misc.tierBusy')
+  if (outcome === 'failed') return t('main.misc.tierFailed')
+  return null
 }
 
 /**
@@ -122,7 +130,7 @@ async function applyAgentFacadeChange(
         change: 'on',
         note: started.listening
           ? null
-          : `设置已写入，但本机 agent 入口没能打开：${started.reason}`,
+          : t('main.misc.agentOpenFail', { reason: started.reason }),
       }
     }
     await stopAgentFacade()
@@ -132,13 +140,14 @@ async function applyAgentFacadeChange(
     // 但不许把它冒成「设置没写进去」
     const message = err instanceof Error ? err.message : String(err)
     logger.error('Settings', 'agent facade change failed', message)
-    return { change: after, note: `设置已写入，但本机 agent 入口的开关没能切换（${message}）` }
+    return { change: after, note: t('main.misc.agentToggleFail', { message }) }
   }
 }
 
-/** 密文解不开＝这台机器读不出那把 Key（换过电脑或系统密钥库被清过）；说「还没填」会让人以为是自己漏填 */
-const UNREADABLE_KEY_MESSAGE =
-  '这台机器读不出已保存的 API Key（可能换过电脑，或系统密钥库被清过）。重新填一次并保存即可'
+/** 密文解不开＝这台机器读不出那把 Key（换过电脑或系统密钥库被清过）；说「还没填」会让人以为是自己漏填。同上：不进取常量，调用时现取 */
+function unreadableKeyNote(): string {
+  return t('main.misc.unreadableKey')
+}
 
 /**
  * 写盘失败要说人话。闸门那句话（SettingsWriteBlockedError）本来就是按「为什么拦」挑的措辞，
@@ -153,7 +162,7 @@ function saveErrorMessage(err: unknown): string {
   if (err instanceof SettingsWriteBlockedError) return err.message
   if (err instanceof SettingsProfileRuleError) return err.message
   const message = err instanceof Error ? err.message : String(err)
-  return `设置没能写入（${message}）。界面上填的内容还在，不用重填；清出磁盘空间或修好目录权限后再存一次`
+  return t('main.misc.saveWriteFail', { message })
 }
 
 /**
@@ -184,7 +193,7 @@ function profilesErrorMessage(err: unknown): string {
   if (err instanceof SettingsWriteBlockedError) return err.message
   if (err instanceof SettingsProfileRuleError) return err.message
   const message = err instanceof Error ? err.message : String(err)
-  return `配置没能写入（${message}）。清出磁盘空间或修好目录权限后再试一次`
+  return t('main.misc.profilesWriteFail', { message })
 }
 
 /** 四条改动（新建 / 改名 / 删除 / 换默认）共用的一条出口：出错也要回列表 + 一句话，而不是让渲染层的 await 抛 */
@@ -279,7 +288,7 @@ export function registerSettingsHandlers() {
         return {
           settings: saved,
           tierRestart,
-          error: TIER_RESTART_MESSAGE[tierRestart] ?? null,
+          error: tierRestartMessage(tierRestart),
           saveError: null,
           agentApi: facade.change,
           agentNote: facade.note,
@@ -306,7 +315,7 @@ export function registerSettingsHandlers() {
       settings: await viewForFailure(),
       tierRestart: 'not-needed' as const,
       error: null,
-      saveError: `设置没能写入（${message}）。界面上填的内容还在，不用重填`,
+      saveError: t('main.misc.saveWriteFailShort', { message }),
       agentApi: 'unchanged' as const,
       agentNote: null,
     })
@@ -373,8 +382,8 @@ export function registerSettingsHandlers() {
           ) {
             return {
               level: 'fail' as const,
-              title: '还测不了',
-              message: UNREADABLE_KEY_MESSAGE,
+              title: t('main.misc.cannotTest'),
+              message: unreadableKeyNote(),
             } satisfies TestOutcome
           }
           // 测试用的 Key 必须和真正干活的是同一把：表单留空时回落到已保存的那把，
@@ -407,10 +416,10 @@ export function registerSettingsHandlers() {
         // 这一份留着是因为日志里要带 kind（测的是哪一腿），guard 那层只有通道名
         const message = err instanceof Error ? err.message : String(err)
         logger.error('ConnTest', 'probe crashed', { kind, message })
-        return { level: 'fail' as const, title: '测试没能跑完', message }
+        return { level: 'fail' as const, title: t('main.misc.testNotFinished'), message }
       }
     },
     // TestOutcome 的三样都得凑齐，界面才有一行结论可显示；漏一条那一格就空着
-    (message) => ({ level: 'fail' as const, title: '测试没能跑完', message })
+    (message) => ({ level: 'fail' as const, title: t('main.misc.testNotFinished'), message })
   )
 }

@@ -25,6 +25,10 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import type { AsrReadResult, AsrSegmentDraft } from './asrVendor'
 import { appendApiPath } from '../apiPath'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）。
+// 这一片的键（`main.iflytek.*`）与英文层都已预置在 `src/i18n/tables/main.ts`——两片字典撞键名会被
+// tests/i18n.test.ts 的「分片表之间不撞键名」判红，所以这里只接调用点，不在 mainAsr 那片再抄一份。
+import { t } from '../../../../src/i18n/core'
 
 /** 文档里写死的那一条请求地址。界面上「接口地址」那格仍由用户自己填，这里只做灰字举例 */
 export const IFLYTEK_API_BASE_EXAMPLE = 'https://office-api-ist-dx.iflyaisol.com'
@@ -217,22 +221,53 @@ export function buildIflytekResult(input: {
 /**
  * 错误码里那几个「用户改一格就能好」的。原厂那句 `descInfo` 一律照原话带上——
  * 我们这张表只补「改哪一格」，不替对方改写它自己的结论。
+ *
+ * 取值走 getter：界面语言能运行期切，模块加载那一刻定死的字符串切档后就不会再变
+ * （键码本身是 ASCII，`tests/iflytekAsr.test.ts:307` 断的 `toContain('APISecret')` 在中英两侧都在）。
  */
 const ERROR_HINTS: Record<string, string> = {
-  '000001': '参数不对或不全：地址那一格是否粘到了别家的端点上',
-  '000002': 'accessKeyId 不存在——这一家的 accessKeyId 就是控制台里那把 APIKey，不是 AppID，也不是 APISecret',
-  '100001': '订单不存在或状态异常',
-  '100002': '订单的音频还没上传成功',
-  '100003': '参数错误。常见的一处是 dateTime 的格式：要 `yyyy-MM-dd\'T\'HH:mm:ss±HHmm`，本机时间被改过也会撞上',
-  '100006': '上传音频异常：这一份对方没能收下来',
-  '100007': '这把凭据没有开通「录音文件转写大模型」这一项服务，要到讯飞开放平台领额度或开通',
-  '100008': '签名异常：请求时间超过限制。签名里带请求时间，本机时间与真实时间差得太多就会撞上（文档没写允许差多少），先校准系统时间',
-  '100009': '签名校验不通过：APISecret 那一格不对，或它与 APIKey 不是同一个应用的',
-  '100012': '请求超过频率限制，稍后再试',
-  '100013': '订单还没完成',
-  '100020': '语言验证失败：这一格只收 autodialect / autominor，而 autominor 需要单独提交工单申请',
-  '100030': '未知的文件格式。这一家收 mp3/wav/pcm/opus/flac/ogg/speex，我们发出去的一直是 16kHz 单声道 wav',
-  '100042': '外链地址无效',
+  get '000001'() {
+    return t('main.iflytek.h000001')
+  },
+  get '000002'() {
+    return t('main.iflytek.h000002')
+  },
+  get '100001'() {
+    return t('main.iflytek.h100001')
+  },
+  get '100002'() {
+    return t('main.iflytek.h100002')
+  },
+  get '100003'() {
+    return t('main.iflytek.h100003')
+  },
+  get '100006'() {
+    return t('main.iflytek.h100006')
+  },
+  get '100007'() {
+    return t('main.iflytek.h100007')
+  },
+  get '100008'() {
+    return t('main.iflytek.h100008')
+  },
+  get '100009'() {
+    return t('main.iflytek.h100009')
+  },
+  get '100012'() {
+    return t('main.iflytek.h100012')
+  },
+  get '100013'() {
+    return t('main.iflytek.h100013')
+  },
+  get '100020'() {
+    return t('main.iflytek.h100020')
+  },
+  get '100030'() {
+    return t('main.iflytek.h100030')
+  },
+  get '100042'() {
+    return t('main.iflytek.h100042')
+  },
 }
 
 /**
@@ -242,21 +277,47 @@ const ERROR_HINTS: Record<string, string> = {
  */
 export const IFLYTEK_FAIL_SILENT = 6
 
-/** 订单异常状态（`orderInfo.failType`），逐条抄自文档那张表 */
+/** 订单异常状态（`orderInfo.failType`），逐条抄自文档那张表。同样走 getter，理由见上面那张表 */
 const FAIL_TYPES: Record<number, string> = {
-  1: '音频上传失败',
-  2: '音频转码失败',
-  3: '音频识别失败',
-  4: '音频时长超限（这一家最大收 5 小时）',
-  5: '音频校验失败（duration 与真实时长对不上）',
-  [IFLYTEK_FAIL_SILENT]: '静音文件',
-  7: '翻译失败',
-  8: '账号无翻译权限',
-  9: '转写质检失败',
-  10: '转写质检未匹配出关键词',
-  11: '创建任务时没有开启质检或翻译能力',
-  12: '音频语种分析失败',
-  99: '其他',
+  get 1() {
+    return t('main.iflytek.fail1')
+  },
+  get 2() {
+    return t('main.iflytek.fail2')
+  },
+  get 3() {
+    return t('main.iflytek.fail3')
+  },
+  get 4() {
+    return t('main.iflytek.fail4')
+  },
+  get 5() {
+    return t('main.iflytek.fail5')
+  },
+  get [IFLYTEK_FAIL_SILENT]() {
+    return t('main.iflytek.fail6')
+  },
+  get 7() {
+    return t('main.iflytek.fail7')
+  },
+  get 8() {
+    return t('main.iflytek.fail8')
+  },
+  get 9() {
+    return t('main.iflytek.fail9')
+  },
+  get 10() {
+    return t('main.iflytek.fail10')
+  },
+  get 11() {
+    return t('main.iflytek.fail11')
+  },
+  get 12() {
+    return t('main.iflytek.fail12')
+  },
+  get 99() {
+    return t('main.iflytek.fail99')
+  },
 }
 
 /** 订单流程状态（`orderInfo.status`） */
@@ -264,14 +325,16 @@ export const IFLYTEK_ORDER_DONE = 4
 export const IFLYTEK_ORDER_FAILED = -1
 
 export function iflytekFailTypeMessage(failType: number): string {
-  return FAIL_TYPES[failType] ?? `未知的异常状态 ${failType}`
+  return FAIL_TYPES[failType] ?? t('main.iflytek.unknownFailType', { failType })
 }
 
 /** 把非 000000 的那一趟说成一句人话：原厂原话 + 「能改哪一格」 */
 export function iflytekErrorMessage(code: string, descInfo: string): string {
   const hint = ERROR_HINTS[code]
-  const origin = descInfo && descInfo !== 'success' ? `（对方原话：${descInfo}）` : ''
-  return `讯飞转写接口回了错误码 ${code}${origin}${hint ? `。${hint}` : ''}`
+  const origin = descInfo && descInfo !== 'success' ? t('main.iflytek.errorOrigin', { desc: descInfo }) : ''
+  return hint
+    ? t('main.iflytek.errorWithHint', { code, origin, hint })
+    : t('main.iflytek.errorBase', { code, origin })
 }
 
 /** 文档里那些换行与缩进压成一行，否则贴进结果卡时最有用那半句会被挤到看不见 */
@@ -320,7 +383,11 @@ async function readEnvelope(response: Response, url: string): Promise<IflytekEnv
   const text = await response.text()
   if (!response.ok) {
     throw new Error(
-      `讯飞转写接口返回 ${response.status}（POST ${where}）：${oneLine(text).slice(0, 200) || '对方没有附带说明'}`
+      t('main.iflytek.httpFail', {
+        status: response.status,
+        url: where,
+        detail: oneLine(text).slice(0, 200) || t('main.iflytek.noDetail'),
+      })
     )
   }
   let envelope: IflytekEnvelope
@@ -328,13 +395,15 @@ async function readEnvelope(response: Response, url: string): Promise<IflytekEnv
     envelope = JSON.parse(text) as IflytekEnvelope
   } catch {
     throw new Error(
-      `讯飞转写接口 200 但响应体不是 JSON（POST ${where}）：${oneLine(text).slice(0, 200) || '空响应'}` +
-        '。接口地址那一格大概率填错了层级，这一家的地址填到域名根为止就行'
+      t('main.iflytek.notJson', {
+        url: where,
+        detail: oneLine(text).slice(0, 200) || t('main.iflytek.emptyResp'),
+      })
     )
   }
   const code = String(envelope.code ?? '')
   if (code !== CODE_OK) {
-    throw new Error(iflytekErrorMessage(code || '（对方没给错误码）', String(envelope.descInfo ?? '')))
+    throw new Error(iflytekErrorMessage(code || t('main.iflytek.noCode'), String(envelope.descInfo ?? '')))
   }
   return envelope
 }
@@ -459,8 +528,9 @@ export async function runIflytekOrderFlow(input: IflytekFlowInput): Promise<Ifly
   const orderId = uploaded.content?.orderId
   if (!orderId) {
     throw new Error(
-      '讯飞收下了这一份但没有回订单号，无法查询结果。对方原话：' +
-        (oneLine(JSON.stringify(uploaded.content ?? {})).slice(0, 200) || '（content 是空的）')
+      t('main.iflytek.noOrderId', {
+        content: oneLine(JSON.stringify(uploaded.content ?? {})).slice(0, 200) || t('main.iflytek.emptyContent'),
+      })
     )
   }
   input.onOrder?.({ orderId, polls: 0, status: uploaded.content?.orderInfo?.status ?? 0 })

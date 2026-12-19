@@ -14,6 +14,9 @@ import { initDictionary } from './services/dictionaryService'
 import { logger } from './services/logger'
 import { releaseAllMediaSessions, sweepStaleMediaTempDirs } from './services/urlDownloader'
 import { installCrashWatch, watchWindowGone } from './services/crashWatch'
+// 相对路径：electron 的构建入口没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（见 ipc/guard.ts 同款注释）。
+// 开屏页与错误页读的就是这里这几句，所以要在这生成的一站按界面语言取（#256）。
+import { t } from '../../src/i18n/core'
 
 // 忽略 EPIPE 错误（stdout 管道断开，常见于开发服务器重启）
 process.on('SIGPIPE', () => {})
@@ -65,11 +68,11 @@ let dictionaryTaskDone = false
  * 应用内「重启本地引擎」跑的是同一个 startASRService，缓存的那份会一直停在开屏那次的结果。
  */
 function asrFailureReason(): string | null {
-  if (!asrTaskDone) return '本地转写引擎还在启动中，请等开屏结束后再试'
+  if (!asrTaskDone) return t('main.misc.asrStillStarting')
   const status = getASRServiceStatus()
   return status.ready
     ? null
-    : (status.error || '本地转写引擎未能启动，可在「设置 → 转写配置」点「重启本地引擎」')
+    : (status.error || t('main.misc.asrNotStarted'))
 }
 
 /** 查询服务就绪状态 */
@@ -85,7 +88,7 @@ ipcHandle(
   // 开屏页本来就读 result.error 并把这一轮判成失败，所以失败值不用改界面：把原因递过去就行
   (message) => ({
     ready: false,
-    error: `读不出服务状态：${message}`,
+    error: t('main.misc.readStateFail', { message }),
     asrDone: false,
     asrError: message,
     dictionaryDone: false,
@@ -220,7 +223,7 @@ app.whenReady().then(async () => {
       logger.info('App', 'Services initialization completed', { ready: serviceReady, asrError: asrFailureReason() })
     })
     .catch((e) => {
-      serviceError = e?.message || '服务初始化失败，请重启应用'
+      serviceError = e?.message || t('main.misc.initFail')
       logger.error('App', 'Service initialization failed', serviceError)
     })
 

@@ -4,6 +4,9 @@
  *
  * 从 openaiCompatible.ts 抽出，因为本地校对要用同一套规则但不能经过 AI provider
  * （那条路径要求配置 API Key）。AI 校对仍然在上面这些结果之上再叠一层模型判断。
+ *
+ * #256：这里拼的几段文本只进 prompt（发给模型的），不落界面，所以按口径不进 i18n 字典——
+ * 翻成英文等于换一次模型的行为，那不是界面语言开关该管的事。
  */
 import { lookupMultipleWords } from './dictionaryService'
 import { ASR_ERROR_MAP, ASR_USAGE_DISTINCTIONS, type ASRErrorEntry } from './asrErrorMap'

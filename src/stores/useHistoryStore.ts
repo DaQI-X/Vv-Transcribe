@@ -13,6 +13,7 @@
 import { create } from 'zustand'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { toast } from '@/components/ui/Toast'
+import { t } from '@/i18n'
 import { exportTranscript } from '@/utils/exportTranscript'
 import { useTranscriptionStore } from './useTranscriptionStore'
 import type { HistoryItem, HistoryKind } from '@/types/history'
@@ -67,13 +68,15 @@ async function runWrite(
     const result = api ? await call(api) : null
     // 连信封都没拿到不等于「成了」：这里一声不出，行上那勾就会自己变灰骗人
     if (!result) {
-      toast.error('这一步没拿到回执，列表没变——先别重复点，重开这一栏', 9000)
+      // 这些句子在动作发生时才取值（不是模块作用域求值），所以它们跟着当前语言走
+      toast.error(t('home.store.noReceipt'), 9000)
       return
     }
     if (!result.ok) {
       // 「留住一半」也算 ok:false（产物原件被清扫收走、稿子已进盘）：盘确实变了，所以照样刷
       await useHistoryStore.getState().refresh()
-      toast.error(result.error || '这一步没做成', 9000)
+      // result.error 是主进程那句原话，它在生成那一站已经翻过
+      toast.error(result.error || t('home.store.stepFailed'), 9000)
       return
     }
     toast.success(successCopy, 4000)
@@ -102,7 +105,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     // 收口之后 invoke 不再 reject，回 null 正是「读不出来」那一格要的形状
     const result = await api.listHistory().catch(() => null)
     if (!result) {
-      set({ items: null, error: '这次没从应用那边拿到历史记录（详情看应用日志）' })
+      set({ items: null, error: t('home.store.readFailed') })
     } else {
       set({ items: result.items, error: result.error })
     }
@@ -112,19 +115,19 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
   keep: async (id) => {
     if (get().busyId) return
     set({ busyId: id })
-    await runWrite((api) => api.keepHistory(id, draftOf(id)), '已经留住一份，它在应用数据目录里，不会被清理')
+    await runWrite((api) => api.keepHistory(id, draftOf(id)), t('home.store.kept'))
   },
 
   unkeep: async (id) => {
     if (get().busyId) return
     set({ busyId: id })
-    await runWrite((api) => api.dropHistoryCopies(id), '留住的副本删掉了，这条记录本身还在')
+    await runWrite((api) => api.dropHistoryCopies(id), t('home.store.unkept'))
   },
 
   remove: async (id) => {
     if (get().busyId) return
     set({ busyId: id })
-    await runWrite((api) => api.deleteHistoryRecord(id), '这条记录删掉了')
+    await runWrite((api) => api.deleteHistoryRecord(id), t('home.store.removed'))
   },
 
   reveal: async (id) => {
@@ -132,6 +135,6 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     if (!api) return
     const result = await api.revealHistoryFile(id).catch(() => null)
     // success 只代表「这一条确实有留住的副本、它此刻还在盘上」；shell 那一步没有回执，不许演成「用户已看见」
-    if (!result?.success) toast.error(result?.error || '没能在文件夹里找到它', 9000)
+    if (!result?.success) toast.error(result?.error || t('home.store.revealFailed'), 9000)
   },
 }))

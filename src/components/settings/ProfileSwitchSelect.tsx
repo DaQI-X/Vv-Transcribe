@@ -14,6 +14,7 @@
  * 让挂载决定读不读就成了先有鸡还是先有蛋（不读就一直看不见）。
  */
 import type { CSSProperties } from 'react'
+import { useI18n } from '@/i18n'
 import { CAPABILITY_NOUN, profileRowTitle } from '@/utils/profileSpec'
 import { switchableProfiles, useProfileStore } from '@/stores/useProfileStore'
 import type { ProfileCapability } from '@/types/settingsProfile'
@@ -41,6 +42,7 @@ export function ProfileSwitchSelect({
   labelClassName,
   style,
 }: ProfileSwitchSelectProps) {
+  const { t } = useI18n()
   const profiles = useProfileStore((s) => s.slice[capability].profiles)
   const profileId = useProfileStore((s) => s.slice[capability].profileId)
   const switching = useProfileStore((s) => s.switching[capability])
@@ -52,7 +54,9 @@ export function ProfileSwitchSelect({
 
   return (
     <label className={className ?? 'settings-form-group'} style={style}>
-      <span className={labelClassName ?? 'settings-form-label'}>{noun}方案</span>
+      <span className={labelClassName ?? 'settings-form-label'}>
+        {t('profile.switch.label', { noun })}
+      </span>
       <select
         className="settings-form-select"
         value={profileId}
@@ -69,7 +73,7 @@ export function ProfileSwitchSelect({
             disabled 让它只占位不可选：这一格做不出「把当前使用清掉」这件事，那动作在设置的编辑弹窗里。 */}
         {!profileId && (
           <option value="" disabled>
-            没有当前使用的方案
+            {t('profile.switch.none')}
           </option>
         )}
         {options.map((profile) => (

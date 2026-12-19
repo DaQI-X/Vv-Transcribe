@@ -17,6 +17,7 @@ import { userDataPath } from './userDataStore'
 import { addHistoryRecord } from './historyService'
 import { fetchCookiesFromUrl, cleanupBrowserTemp } from './browserCookieFetcher'
 import { terminateWithEscalation, KILL_GRACE_MS } from './childKill'
+import { t } from '../../../src/i18n/core'
 
 /** 解析这一步只取元信息，正常几秒；卡住（站点风控挂住连接）不能让界面永远转圈 */
 const META_TIMEOUT_MS = 45_000
@@ -305,35 +306,35 @@ async function probeImpersonateSupport(path: string): Promise<boolean> {
  */
 export function explainYtDlpFailure(stderr: string, signal: string | null): string {
   if (signal) {
-    return '链接解析进程被系统中断，可能是包内 yt-dlp 未获授权执行。请到「系统设置 → 隐私与安全性」允许 Vv Transcribe，或完全退出应用后重试'
+    return t('main.dl.procKilled')
   }
   if (/unsupported url|no formats? (were )?found|is not a valid/i.test(stderr)) {
-    return '这个链接的站点暂不支持，或页面里取不到音视频。可以先下载好，再用「本地文件」上传转写'
+    return t('main.dl.unsupportedSite')
   }
   if (/private video|video unavailable|not available to|requested video/i.test(stderr)) {
-    return '这个视频看不了：私密、已删除，或需要登录才能访问'
+    return t('main.dl.privateVideo')
   }
   if (/age[ _-]?restrict|confirm your age/i.test(stderr)) {
-    return '这个视频有年龄限制，需要在浏览器登录后才能取到音频'
+    return t('main.dl.ageGate')
   }
   if (
     /412|precondition failed|captcha|unusual traffic|are you a bot|not a bot|verify you.?re human|风控|滑块/i.test(
       stderr
     )
   ) {
-    return '站点做了人机校验，应用带着登录 cookies 也没通过。请稍后重试，或下载好文件再走「本地文件」上传'
+    return t('main.dl.botCheck')
   }
   if (/(401|403)\b|log ?in|sign in|authentication|premium|membership/i.test(stderr)) {
-    return '这个链接需要登录（或会员）才能取到音视频。请先在本机浏览器登录该站点后重试'
+    return t('main.dl.loginNeeded')
   }
   if (
     /getaddrinfo|network is unreachable|timed out|unable to download|connection (reset|closed)|ssl|certificate/i.test(
       stderr
     )
   ) {
-    return '连不上这个站点。境外站点（YouTube 等）需要代理网络，请确认代理已开启；国内站点建议关掉代理再试'
+    return t('main.dl.netBlock')
   }
-  return '链接解析失败，请重试；也可以下载好文件后用「本地文件」上传转写'
+  return t('main.dl.genericFail')
 }
 
 /** 按站点决定是否清掉环境里的代理变量：命令行 --proxy '' 只压得住 yt-dlp 那层，底层 urllib 仍会读 env */
@@ -469,7 +470,7 @@ function buildMediaInfo(raw: any, url: string): MediaInfo {
     ? [
         {
           height: null,
-          label: '最高',
+          label: t('main.dl.qualityBest'),
           approxBytes: topVideoBytes && bestAudioBytes ? topVideoBytes + bestAudioBytes : topVideoBytes,
           // 「最高」拿的是站点最好的视频轨，只有整片格式本身就到顶时才可能单流
           streams: allVideo.some((f) => isAudioFormat(f) && formatBytes(f) === topVideoBytes) ? 1 : 2
@@ -507,7 +508,7 @@ export async function resolveMediaUrl(url: string): Promise<ResolveResult> {
   logger.serviceCall('UrlDownloader', 'resolveMediaUrl', { url })
   if (!isValidMediaUrl(url)) {
     logger.warn('UrlDownloader', 'Invalid URL format', { url })
-    return { success: false, error: '请使用正确的音视频链接' }
+    return { success: false, error: t('main.dl.badUrl') }
   }
 
   // 会话 id 直接当地址名用：日志里「stalled / released 的 sessionId」和磁盘上的临时目录能一眼对上
@@ -560,7 +561,7 @@ export async function resolveMediaUrl(url: string): Promise<ResolveResult> {
         const info = buildMediaInfo(probe.json, url)
         if (info.isLive) {
           await rm(tempDir, { recursive: true, force: true }).catch(() => {})
-          return { success: false, error: '这是正在直播的场次，取到的是无限流，不能下载也不能转写。请找回放或录播链接' }
+          return { success: false, error: t('main.dl.liveStream') }
         }
         sessions.set(sessionId, {
           id: sessionId,
@@ -593,14 +594,14 @@ export async function resolveMediaUrl(url: string): Promise<ResolveResult> {
 
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
     const error = timedOut
-      ? '链接解析超时（站点 45 秒没有响应）。可能是代理不通或站点风控过严，请稍后重试，或下载好文件再走「本地文件」上传'
+      ? t('main.dl.metaTimeout', { sec: META_TIMEOUT_MS / 1000 })
       : explainYtDlpFailure(lastStderr, lastSignal)
     logger.error('UrlDownloader', 'resolve failed', { error, stderr: lastStderr.slice(-400) })
     return { success: false, error, systemSettingsHint: lastSignal !== null }
   } catch (err) {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
     logger.serviceError('UrlDownloader', 'resolveMediaUrl', err)
-    return { success: false, error: err instanceof Error ? err.message : '链接解析失败' }
+    return { success: false, error: err instanceof Error ? err.message : t('main.dl.resolveFail') }
   }
 }
 
@@ -642,8 +643,8 @@ export async function downloadMedia(
   onProgress: (p: MediaProgress) => void
 ): Promise<DownloadResult> {
   const session = sessions.get(sessionId)
-  if (!session) return { success: false, error: '链接信息已过期，请重新解析' }
-  if (session.proc) return { success: false, error: '这个链接正在下载中，请先等它跑完或点取消' }
+  if (!session) return { success: false, error: t('main.dl.sessionExpired') }
+  if (session.proc) return { success: false, error: t('main.dl.downloadBusy') }
 
   const streamCount =
     target.kind === 'audio'
@@ -786,32 +787,30 @@ export async function downloadMedia(
         if (code === 'ENOENT') {
           finish({
             success: false,
-            error:
-              '内置的转写组件没能启动，请完全退出 Vv Transcribe 后重新打开；仍然不行请重新安装（无需自行安装 yt-dlp）',
+            error: t('main.dl.binMissing'),
           })
           return
         }
         if (code === 'EACCES' || code === 'EPERM') {
           finish({
             success: false,
-            error:
-              '包内 yt-dlp 没有执行权限。macOS 请到「系统设置 → 隐私与安全性」允许 Vv Transcribe 后重试',
+            error: t('main.dl.noExec'),
             systemSettingsHint: true,
           })
           return
         }
-        finish({ success: false, error: `无法启动 yt-dlp: ${err.message}` })
+        finish({ success: false, error: t('main.dl.spawnFail', { reason: err.message }) })
       })
 
       proc.on('exit', async (code, signal) => {
         if (session.abortReason === 'canceled') {
-          finish({ success: false, canceled: true, error: '下载已取消' })
+          finish({ success: false, canceled: true, error: t('main.dl.canceled') })
           return
         }
         if (session.abortReason === 'stalled') {
           finish({
             success: false,
-            error: `下载长时间没有新进展（${Math.round(STALL_TIMEOUT_MS / 1000)} 秒），已中断。多半是站点限速或代理不稳，请重试；急的话先在浏览器里下载再用「本地文件」上传`,
+            error: t('main.dl.stalled', { sec: Math.round(STALL_TIMEOUT_MS / 1000) }),
           })
           return
         }
@@ -842,7 +841,7 @@ export async function downloadMedia(
                 !/\.f\d+\./.test(f)
             )
             if (!mediaFile) {
-              finish({ success: false, error: '下载完成但未找到媒体文件' })
+              finish({ success: false, error: t('main.dl.noMedia') })
               return
             }
             filePath = join(session.tempDir, mediaFile)
@@ -876,7 +875,7 @@ export async function downloadMedia(
         } catch (err) {
           finish({
             success: false,
-            error: err instanceof Error ? err.message : '读取下载文件失败',
+            error: err instanceof Error ? err.message : t('main.dl.readFail'),
           })
         }
       })
@@ -959,13 +958,13 @@ export async function saveMediaFileAs(
   sessionId: string
 ): Promise<{ success: boolean; savedPath?: string; canceled?: boolean; error?: string }> {
   const session = sessions.get(sessionId)
-  if (!session?.lastFilePath) return { success: false, error: '还没有下载好的文件可以保存' }
+  if (!session?.lastFilePath) return { success: false, error: t('main.dl.noFileToSave') }
 
   const ext = session.lastFilePath.slice(session.lastFilePath.lastIndexOf('.')).toLowerCase() || '.mp4'
   const picked = await dialog.showSaveDialog({
-    title: '保存视频',
+    title: t('main.dl.saveDialogTitle'),
     defaultPath: `${sanitizeFileName(session.info.title, 'video')}${ext}`,
-    filters: [{ name: '视频文件', extensions: [ext.replace('.', '') || 'mp4'] }],
+    filters: [{ name: t('main.dl.filterVideo'), extensions: [ext.replace('.', '') || 'mp4'] }],
   })
   if (picked.canceled || !picked.filePath) {
     // 取消也还会话：渲染层此时已经把 media 卡片清空、句柄丢了，
@@ -979,7 +978,7 @@ export async function saveMediaFileAs(
     await copyFile(session.lastFilePath, picked.filePath)
   } catch (err) {
     logger.serviceError('UrlDownloader', 'saveMediaFileAs', err)
-    return { success: false, error: err instanceof Error ? err.message : '保存失败' }
+    return { success: false, error: err instanceof Error ? err.message : t('main.dl.saveFail') }
   }
   await releaseMediaSession(sessionId)
   const savedPath = picked.filePath

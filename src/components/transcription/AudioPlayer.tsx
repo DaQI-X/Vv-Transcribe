@@ -11,6 +11,7 @@ import { usePlayerStore } from '@/stores/usePlayerStore'
 import { useTranscriptionStore } from '@/stores/useTranscriptionStore'
 import { formatBytes } from '@/utils/formatBytes'
 import { formatTime } from '@/utils/formatTime'
+import { useI18n } from '@/i18n'
 
 function WaveformDisplay({ currentTime, duration }: { currentTime: number; duration: number }) {
   const bars = Array.from({ length: 60 }, (_, i) => {
@@ -42,6 +43,7 @@ function WaveformDisplay({ currentTime, duration }: { currentTime: number; durat
 }
 
 export function AudioPlayer() {
+  const { t } = useI18n()
   const audioRef = useRef<HTMLAudioElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const { filePath, fileName, fileSize, duration: fileDuration } = useTranscriptionStore()
@@ -84,7 +86,7 @@ export function AudioPlayer() {
     const onError = () => {
       if (aborted) return
       // 解码失败时 duration 永远是 0、进度条一片空白，不给提示用户只会以为程序卡住
-      toast.error('音视频加载失败，可能是编码不受支持或文件已被移动；转写结果仍可正常编辑和导出')
+      toast.error(t('home.player.loadFailed'))
     }
 
     media.src = `file://${filePath}`
@@ -133,8 +135,8 @@ export function AudioPlayer() {
           if (error.name === 'AbortError') return
           setIsPlaying(false)
           toast.error(error.name === 'NotAllowedError'
-            ? '播放被系统拦截，请再次点击播放按钮'
-            : '播放失败，可能是编码不受支持；转写结果不受影响')
+            ? t('home.player.blockedBySystem')
+            : t('home.player.playFailed'))
         })
       }
       setIsPlaying(true)
@@ -229,7 +231,7 @@ export function AudioPlayer() {
       </div>
 
       <div className="result-layout__player-hint">
-        <span className="result-layout__player-hint-text">滑动可快速匹配对应时间点的内容</span>
+        <span className="result-layout__player-hint-text">{t('home.player.seekHint')}</span>
       </div>
 
     </div>

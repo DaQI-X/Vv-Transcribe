@@ -19,6 +19,7 @@ import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { ApiKeyField } from '@/components/settings/ApiKeyField'
+import { useI18n } from '@/i18n'
 import { PROFILE_CAP_SPEC, secretFieldsOf, type ProfileFieldSpec } from '@/utils/profileSpec'
 import type { ProfileCapability } from '@/types/settingsProfile'
 import type { KeyStatus } from '@/utils/readiness'
@@ -78,6 +79,8 @@ export function ProfileDialog({
   onSave,
   onCancel,
 }: ProfileDialogProps) {
+  // 弹窗里几乎都是现取的整句，订阅语言才能在中途切换时重画
+  const { t } = useI18n()
   const spec = PROFILE_CAP_SPEC[draft.capability]
   const isNew = draft.mode === 'new'
   // 落盘在路上时三条收场全按死：这时候关掉，用户以为没存，其实磁盘上刚写了一半
@@ -128,8 +131,8 @@ export function ProfileDialog({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="settings-modal__header">
-          <span className="settings-modal__title">{isNew ? '新建API接入' : '编辑API接入'}</span>
-          <button className="settings-modal__close" onClick={close} title="关闭" disabled={busy}>
+          <span className="settings-modal__title">{isNew ? t('profile.newEntry') : t('profile.dialog.editEntry')}</span>
+          <button className="settings-modal__close" onClick={close} title={t('profile.close')} disabled={busy}>
             <X size={16} />
           </button>
         </div>
@@ -158,7 +161,7 @@ export function ProfileDialog({
                     encryptable={encryptable}
                     cleared={secret.cleared}
                     disabled={busy}
-                    saveLabel="保存"
+                    saveLabel={t('profile.save')}
                     emptyHint={
                       isNew
                         ? (field.secretHintNew ?? spec.keyHintNew)
@@ -166,7 +169,7 @@ export function ProfileDialog({
                     }
                     typedHint={
                       isNew
-                        ? '这一套还没建出来，磁盘上没有可替换的 Key——这把跟着新建一起存'
+                        ? t('profile.dialog.typedHintNew')
                         : undefined
                     }
                     onChange={(value) => onSecretChange(field.key, value)}
@@ -220,16 +223,16 @@ export function ProfileDialog({
                   disabled={busy}
                   onChange={(e) => onCurrentChange(e.target.checked)}
                 />
-                {isNew ? '建好就设为当前使用' : '当前使用'}
+                {isNew ? t('profile.dialog.checkNew') : t('profile.row.current')}
               </label>
               <span className="settings-form-hint">
                 {isNew
                   ? draft.isCurrent
-                    ? `建出来就接管${spec.activity}，原来那条被顶掉——下一次${spec.activity}按这套走`
-                    : '不勾＝还是原来那条在跑，这套先建着'
+                    ? t('profile.dialog.checkHint.newOn', { activity: spec.activity })
+                    : t('profile.dialog.checkHint.newOff')
                   : draft.isCurrent
-                    ? `${spec.activity}按这一套走。取消勾选再保存，这一档会暂时没有当前使用的方案`
-                    : `勾上再保存，${spec.activity}才按这一套走`}
+                    ? t('profile.dialog.checkHint.editOn', { activity: spec.activity })
+                    : t('profile.dialog.checkHint.editOff', { activity: spec.activity })}
               </span>
             </div>
           )}
@@ -237,7 +240,7 @@ export function ProfileDialog({
 
         <div className="settings-modal__footer">
           <button type="button" className="settings-modal__cancel-btn" onClick={close} disabled={busy}>
-            取消
+            {t('profile.cancel')}
           </button>
           <button
             type="button"
@@ -245,7 +248,7 @@ export function ProfileDialog({
             onClick={onSave}
             disabled={busy}
           >
-            {busy ? '保存中…' : '保存'}
+            {busy ? t('profile.saving') : t('profile.save')}
           </button>
         </div>
       </div>

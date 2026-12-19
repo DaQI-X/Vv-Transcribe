@@ -31,6 +31,10 @@ import { logger } from './logger'
 import { normalizeLocalTtsEngine, type LocalTtsEngineId } from './localTtsEngine'
 import { normalizeTtsVendor, ttsVendorNeedsVoice, type TtsVendorId } from './ttsVendor'
 import { normalizeAsrVendor } from './asr/asrVendor'
+// 界面语言的真相在这份磁盘配置里，所以主进程也要跟着它走：#256 第②步之后，
+// 主进程拼给界面的句子在它生成的这一站就查字典，而不是把键名跨过 IPC 递给渲染层。
+// 只引 core（无 DOM、无 zustand）——`tsconfig.electron.json` 的 lib 没有 DOM，引 index 直接编不过。
+import { DEFAULT_LOCALE, fill, resolveMessage, setActiveLocale, t } from '../../../src/i18n/core'
 import {
   CORRUPT_SETTINGS_PREFIX,
   atomicWriteJson,
@@ -114,7 +118,8 @@ export interface AppSettings {
   /**
    * 要不要在本机挂一个给 agent/CLI 用的 HTTP 门面（1.2.0 #376）：`'off'`（默认）| `'on'`。
    *
-   * 1.2.1 #385 起它**与 `asrEngineAuth` 分了口径**：这一格进界面了（设置「关于与更新」，只在 mac 出现），
+   * 1.2.1 #385 起它**与 `asrEngineAuth` 分了口径**：这一格进界面了（设置「关于与更新」，只随包里带
+   * `vv` 客户端的平台出现——mac 与 Windows #378），
    * 而且保存即生效——`settings:save` 会在主进程侧当场起或停那个监听。分开的理由是这两项决定的东西不一样：
    * 那一格改的是一个排查用的技术参数（答案对该用户永远是同一个），这一格改的是**用不用另一种方式使这个应用**。
    * 磁盘上那一行仍然是有效入口（手改进 on 之后重启也认），只是不再是唯一入口。
@@ -173,6 +178,19 @@ export interface AppSettings {
    * 换引擎不该把另一档的选择冲掉，否则用户切回来看到的是「音色没了」。
    */
   ttsLocalVoice: string
+  /**
+   * 界面语言（#256）：`'zh'`（默认）| `'en'`。
+   *
+   * 放磁盘而不是 localStorage 的理由是「一份真相」：主进程拼给界面的句子（设置保存失败、
+   * 转写失败那类整句中文）要在它生成的那一站就按语言选词，存进渲染层就只有界面读得到。
+   * 本文件在 `readCache` 与 `saveSettings` 两处把它喂给 `src/i18n/core` 的语言状态。
+   * 渲染层另有一份 `vv_ui_language` 的 localStorage，那是**冷启动镜像**不是第二份真相——首帧之前要知道用哪种
+   * 语言，而 `settings:get` 是一次异步 IPC（见 `src/i18n/index.ts`）。
+   *
+   * 主进程这一侧不校验取值：认不出的值（手改拼错的）照原样躺在磁盘上，由界面读成中文。
+   * 这一项改的是界面文字，与 `asrLanguage`（转写音频的语种）是两件事，别串。
+   */
+  uiLanguage: string
 }
 
 /** 密钥字段的字段名；脱敏视图与保存语义都按这几个键走 */
@@ -304,6 +322,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   ttsLocalEngine: '',
   // 空串同上：VITS 与 Kokoro 的 sid0 都是各自那档里推荐的那个音色
   ttsLocalVoice: '',
+  // 界面语言的底账语言；认不出的值由界面读回这一档（见 AppSettings.uiLanguage）
+  uiLanguage: 'zh',
 }
 
 /**
@@ -312,8 +332,9 @@ const DEFAULT_SETTINGS: AppSettings = {
  * 这里抄一份就会出现「asr 已经把 provider 退回全局、全局段还当它是方案字段」这种分叉，
  * 而分叉的方向是把用户填过的值写进一个没人读的位置——读得到、写进去、东西没了。
  * 此刻是 asrProvider / asrLocalModel / asrLanguage / asrEngineAuth / agentApi / ttsEngine / ttsLocalEngine
- * / ttsLocalVoice / ttsVoice 九个（三档方案收窄到只剩网关参数之后，「走不走云端」「本地档位」「本地音色编号」
- * 都在这；配音音色从 v3 起也回到这里——它是这一批怎么选的问题，不是这家网关的参数）。
+ * / ttsLocalVoice / ttsVoice / uiLanguage 十个（三档方案收窄到只剩网关参数之后，「走不走云端」「本地档位」「本地音色编号」
+ * 都在这；配音音色从 v3 起也回到这里——它是这一批怎么选的问题，不是这家网关的参数。
+ * `uiLanguage` 是 #256 加的界面语言，磁盘上这一份是真相，渲染层那份 localStorage 只是冷启动镜像）。
  */
 const GLOBAL_FLAT_KEYS: readonly string[] = (() => {
   const claimed = new Set<string>()
@@ -403,21 +424,27 @@ let writeBlocked = false
  * 禁止写盘时给界面的一句话（会原样出现在 toast 上，所以是给人看的措辞，不是错误码）。
  * 按「为什么拦」分了两条，因为要用户做的事不一样：这一条是「去看这台机器上的数据目录」，
  * 而版本读不懂那条只能靠更新应用——拦错了方向，用户检查半天磁盘什么毛病也没有。
+ *
+ * 下面这两个导出**不是**界面上显示的那句：它们只是中文底账的别名，给按字面比对的用例用
+ * （`tests/settingsProfiles.test.ts`、`tests/settingsPersistence.test.ts` 直接 import 它们做
+ * `toThrow`／`toBe` 断言）。运行时发往界面的是 `writeBlockedMessage()`，文案只住在字典一处。
  */
-export const SETTINGS_WRITE_BLOCKED =
-  '设置文件当前读不出来（权限或磁盘问题），为避免覆盖你已保存的配置，本次没有写入。请检查这台机器上的应用数据目录后重试'
+export const SETTINGS_WRITE_BLOCKED = resolveMessage('main.misc.writeBlocked', DEFAULT_LOCALE)
 
-/** 文件来自更新版本的应用时的闸门提示 */
-export const SETTINGS_WRITE_BLOCKED_NEWER_VERSION =
-  '这台机器上的设置文件来自更新版本的应用，本版本读不懂它的配置格式，为避免覆盖，本次没有写入。请使用该更新版本的应用来保存设置'
+/** 文件来自更新版本的应用时的闸门提示（同上：底账别名，运行时看 `writeBlockedMessage()`） */
+export const SETTINGS_WRITE_BLOCKED_NEWER_VERSION = resolveMessage(
+  'main.misc.writeBlockedNewer',
+  DEFAULT_LOCALE
+)
 
 /**
- * 闸门落下时该说哪句：拦盘的原因只有 fromNewerVersion 这一种不是磁盘问题
+ * 闸门落下时该说哪句：拦盘的原因只有 fromNewerVersion 这一种不是磁盘问题。
+ * 现取，不用上面那两个常量：模块加载时语言还没从磁盘读出来，常量会把缺档中文冻住。
  */
 function writeBlockedMessage(): string {
   return loadProblem?.kind === 'fromNewerVersion'
-    ? SETTINGS_WRITE_BLOCKED_NEWER_VERSION
-    : SETTINGS_WRITE_BLOCKED
+    ? t('main.misc.writeBlockedNewer')
+    : t('main.misc.writeBlocked')
 }
 
 /**
@@ -461,15 +488,21 @@ export class SettingsProfileRuleError extends Error {
   }
 }
 
-/** 三档在界面话术里的名字；只在给用户看的句子里出现，与设置页那三个 tab 的口径一致 */
-const CAPABILITY_LABEL: Record<ProfileCapability, string> = {
-  asr: '转写配置',
-  ai: '校对配置',
-  tts: '配音配置',
+/**
+ * 三档在界面话术里的名字：直接取设置页那三个 tab 的键——「与设置页那三个 tab 的口径一致」
+ * 这句话只有共用同一个键才守得住，抄第二份就会漂。同样现取，不进取常量。
+ */
+function capabilityLabel(cap: ProfileCapability): string {
+  return cap === 'asr' ? t('settings.tab.asr') : cap === 'ai' ? t('settings.tab.ai') : t('settings.tab.tts')
 }
 
-/** 到了上限那句（第③步的「新建方案」按钮与这里的判断共用一句话，别各写一份） */
-export const PROFILE_LIMIT_MESSAGE = `每一类配置最多 ${MAX_PROFILES_PER_CAPABILITY} 套，先删掉一套再新建`
+/**
+ * 到了上限那句（第③步的「新建方案」按钮与这里的判断共用一句话，别各写一份）。
+ * 和两条闸门提示同一个身份：底账别名给用例按字面比对，运行时那句现取（见 createProfile）。
+ */
+export const PROFILE_LIMIT_MESSAGE = fill(resolveMessage('main.misc.profileLimit', DEFAULT_LOCALE), {
+  max: MAX_PROFILES_PER_CAPABILITY,
+})
 
 /**
  * 这一档一条方案都没有，补丁里却带着要写进方案的凭据。
@@ -480,9 +513,10 @@ export const PROFILE_LIMIT_MESSAGE = `每一类配置最多 ${MAX_PROFILES_PER_C
  * 编辑走 `settings:save` 且一定带着那条的 id——id 指不到人另有那句「已经没有这套方案」），
  * 右下角「保存设置」送的只有全局段，所以界面正常操作走不到这里。它现在是主进程侧的一条不变量：
  * 任何绕过弹窗往 `settings:save` 塞凭据的调用（手改文件之外的新入口、测试直连）都得先建一条。
+ *
+ * 同 `SETTINGS_WRITE_BLOCKED`：这条导出是中文底账的别名，给用例按字面比对；运行时发往界面的那句现取。
  */
-export const PROFILE_CREATE_FIRST_MESSAGE =
-  '这一类现在还没有任何配置方案，这几项没地方可存。请点这一类的「新建API接入」，在弹窗里填好那几格再点弹窗里的「保存」'
+export const PROFILE_CREATE_FIRST_MESSAGE = resolveMessage('main.misc.profileCreateFirst', DEFAULT_LOCALE)
 
 /**
  * 界面传回来的 id 指不到人。多半是另一扇窗刚删了这条方案，不能把它当成「写默认那条」。
@@ -490,7 +524,7 @@ export const PROFILE_CREATE_FIRST_MESSAGE =
  * 而 guard 那层已经按通道记了失败原因，排查要看的是通道名不是号。
  */
 function profileMissingMessage(cap: ProfileCapability): string {
-  return `${CAPABILITY_LABEL[cap]}里已经没有这套方案了（可能在别处被删掉），请重新选一次`
+  return t('main.misc.profileMissing', { label: capabilityLabel(cap) })
 }
 
 /** 留档与备份的份数上限：坏盘会每次启动都留一份，不能把数据目录变成垃圾场 */
@@ -516,12 +550,15 @@ async function archiveCorruptSettings(): Promise<string | null> {
 function describeLoadProblem(problem: SettingsLoadProblem | null): string | null {
   if (!problem) return null
   if (problem.kind === 'corrupt') {
-    return `设置文件没能解析，已把原件保留为 ${problem.archivedTo}，本次从默认配置开始。要找回原来的配置请在「打开数据目录」里查看那份文件`
+    return t('main.misc.loadCorrupt', { archive: problem.archivedTo })
   }
   if (problem.kind === 'fromNewerVersion') {
-    return `这台机器上的设置文件来自更新版本的应用（配置格式 v${problem.version}，本版本只认到 v${CURRENT_SETTINGS_VERSION}），本次按默认配置运行；为防覆盖，保存已停用。装上那个更新版本即可恢复，你已保存的配置没有被改动`
+    return t('main.misc.loadNewerVersion', {
+      version: problem.version,
+      current: CURRENT_SETTINGS_VERSION,
+    })
   }
-  return `设置文件没能读取（${problem.detail}），本次按默认配置运行；为防覆盖，保存已暂时停用`
+  return t('main.misc.loadUnreadable', { detail: problem.detail })
 }
 
 /**
@@ -813,7 +850,13 @@ function freshProfileId(cap: ProfileCapability, taken: Set<string>): string {
   return id
 }
 
-/** 没起名时给一个不重样的默认名：方案 1、方案 2……（转写这一档从 0 条起步，第一条就叫「方案 1」） */
+/**
+ * 没起名时给一个不重样的默认名：方案 1、方案 2……（转写这一档从 0 条起步，第一条就叫「方案 1」）。
+ * #256 不动这里：它和 `settingsSchema.ts` 的 `DEFAULT_PROFILE_NAME` 一样是**写进 settings.json 的数据**，
+ * 不是每次现取的话术——跟着界面语言变等于切一次语言就改一次用户配置里的名字。
+ * 用例也按字面回读它（`tests/settingsProfiles.test.ts:702` 那句 `toBe('方案 1')`）。
+ * 界面上要显示成 Profile 1，归渲染层按名字/序号映射，不归这里。
+ */
 function nextProfileName(cap: ProfileCapability, list: Profile[]): string {
   const used = new Set(list.map((profile) => profile.name))
   for (let n = 1; n <= MAX_PROFILES_PER_CAPABILITY; n += 1) {
@@ -1006,7 +1049,7 @@ async function readCache(): Promise<SettingsCache> {
     } else if (migrated.status === 'gap') {
       loadProblem = {
         kind: 'unreadable',
-        detail: `配置格式 v${migrated.at} 到 v${CURRENT_SETTINGS_VERSION} 之间缺一步迁移`,
+        detail: t('main.misc.migrationGap', { from: migrated.at, to: CURRENT_SETTINGS_VERSION }),
       }
       writeBlocked = true
       logger.error(
@@ -1025,7 +1068,7 @@ async function readCache(): Promise<SettingsCache> {
     if (archivedTo) {
       loadProblem = { kind: 'corrupt', detail: read.detail, archivedTo }
     } else {
-      loadProblem = { kind: 'unreadable', detail: '解析失败，且原件没能改名保留，写下去会盖掉它' }
+      loadProblem = { kind: 'unreadable', detail: t('main.misc.archiveFailed') }
       writeBlocked = true
     }
     logger.error('Settings', 'settings.json is not valid JSON', read.detail)
@@ -1050,6 +1093,7 @@ async function readCache(): Promise<SettingsCache> {
       e instanceof Error ? e.message : String(e)
     )
   }
+  setActiveLocale(store.globals.uiLanguage)
   return cache
 }
 
@@ -1128,7 +1172,7 @@ export async function saveSettings(patch: SettingsPatch): Promise<SettingsView> 
     if (!profile) {
       target[cap] = ''
       if (hasCredentialInput(patch, cap)) {
-        throw new SettingsProfileRuleError(PROFILE_CREATE_FIRST_MESSAGE)
+        throw new SettingsProfileRuleError(t('main.misc.profileCreateFirst'))
       }
       continue
     }
@@ -1159,6 +1203,9 @@ export async function saveSettings(patch: SettingsPatch): Promise<SettingsView> 
     merged.defaultProfileId[cap] = fixDefaultId(merged.profiles[cap], merged.defaultProfileId[cap])
   }
   await writeRaw(merged)
+  // 界面语言属于「点保存才生效」那一类：主进程这边也要在写盘这一刻跟上，
+  // 否则同一份配置会出现「界面是英文、主进程回传的报错还是中文」。
+  setActiveLocale(merged.globals.uiLanguage)
   // 回来的视图要说的是「刚写进去的那几条」，不然界面编辑一条非默认方案时
   // 看到的是默认方案的字段，像保存没生效
   return getSettingsView(target)
@@ -1171,7 +1218,7 @@ export async function saveSettings(patch: SettingsPatch): Promise<SettingsView> 
 function normalizeCapability(raw: unknown): ProfileCapability {
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (!PROFILE_CAPABILITIES.includes(value as ProfileCapability)) {
-    throw new SettingsProfileRuleError('不知道要改哪一类配置，请重新选一次')
+    throw new SettingsProfileRuleError(t('main.misc.unknownCapability'))
   }
   return value as ProfileCapability
 }
@@ -1279,7 +1326,9 @@ export async function createProfile(
   const merged = cloneStore(current.raw)
   const list = merged.profiles[cap]
   if (list.length >= MAX_PROFILES_PER_CAPABILITY) {
-    throw new SettingsProfileRuleError(PROFILE_LIMIT_MESSAGE)
+    throw new SettingsProfileRuleError(
+      fill(resolveMessage('main.misc.profileLimit'), { max: MAX_PROFILES_PER_CAPABILITY })
+    )
   }
   const sourceId = normalizeProfileIdArg(input?.fromProfileId)
   // 「要一条全空白」的暗号是显式给了一个空串；省略这个字段是「照当前那条复制」，两件事不能混
@@ -1323,7 +1372,10 @@ function normalizeProfileName(raw: unknown): string {
   return value.slice(0, 40)
 }
 
-const PROFILE_NAME_REQUIRED_MESSAGE = '方案名不能为空，随便起一个能认出来的名字'
+/** 这句原来是模块级常量：语言要到 readCache 读盘才定，常量会把缺档中文冻住，所以改成现取 */
+function profileNameRequiredMessage(): string {
+  return t('main.misc.profileNameRequired')
+}
 
 /** 改名：只动 name，其余字段（含密钥原样）不碰。id 不变，所以历史记录里那条引用不会断 */
 export async function renameProfile(
@@ -1334,7 +1386,7 @@ export async function renameProfile(
   const cap = normalizeCapability(rawCap)
   const profileId = normalizeProfileIdArg(rawProfileId)
   const next = normalizeProfileName(name)
-  if (!next) throw new SettingsProfileRuleError(PROFILE_NAME_REQUIRED_MESSAGE)
+  if (!next) throw new SettingsProfileRuleError(profileNameRequiredMessage())
   const current = await readCache()
   rejectIfWriteBlocked()
   const merged = cloneStore(current.raw)

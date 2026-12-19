@@ -28,6 +28,7 @@ import { createPortal } from 'react-dom'
 import { AlertTriangle, AudioLines, CheckCircle2, Loader2, X } from 'lucide-react'
 import { useVoiceStudioStore } from '@/stores/useVoiceStudioStore'
 import { ttsCloneSpec, ttsVendorLabel } from '@/utils/profileSpec'
+import { useI18n } from '@/i18n'
 
 interface VoiceCloneDialogProps {
   vendor: string
@@ -35,6 +36,7 @@ interface VoiceCloneDialogProps {
 }
 
 export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
+  const { t } = useI18n()
   const [editingEndpoint, setEditingEndpoint] = useState(false)
   const spec = ttsCloneSpec(vendor)
   const cloneFile = useVoiceStudioStore((s) => s.cloneFile)
@@ -70,8 +72,8 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
     cloning || done
       ? ''
       : cloneFile === ''
-        ? '先点「选一段录音」挑一个文件。'
-        : '点右下角「开始复刻」，录音这会儿才发出去。'
+        ? t('voice.clone.pickFileHint')
+        : t('voice.clone.startNextHint')
 
   const submit = async () => {
     await runVoiceClone()
@@ -81,8 +83,8 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
     <div className="settings-overlay" onClick={(e) => e.stopPropagation()}>
       <div className="settings-modal voice-clone-dialog">
         <div className="settings-modal__header">
-          <span className="settings-modal__title">声音复刻</span>
-          <button className="settings-modal__close" onClick={onClose} title="关闭">
+          <span className="settings-modal__title">{t('voice.clone.title')}</span>
+          <button className="settings-modal__close" onClick={onClose} title={t('voice.btn.close')}>
             <X size={16} />
           </button>
         </div>
@@ -98,11 +100,11 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
                   disabled={cloning}
                 >
                   <AudioLines size={14} />
-                  {cloneFile ? '换一个文件' : '选一段录音'}
+                  {cloneFile ? t('voice.clone.changeFile') : t('voice.clone.pickFile')}
                 </button>
                 {cloneFile && <code title={cloneFile}>{fileName}</code>}
               </div>
-              <p className="voice-studio__hint">{`这一步只挑文件，还没有发出去。音频要求：${spec.audioRule}。`}</p>
+              <p className="voice-studio__hint">{t('voice.clone.step1Hint', { rule: spec.audioRule })}</p>
             </div>
           </div>
 
@@ -118,7 +120,7 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
                 onChange={(e) => setCloneName(e.target.value)}
                 disabled={cloning}
               />
-              <p className="voice-studio__hint">{`第 1 步选完录音，这里自动填一个，想改就改。${spec.nameRule}。`}</p>
+              <p className="voice-studio__hint">{t('voice.clone.step2Hint', { rule: spec.nameRule })}</p>
             </label>
           </div>
 
@@ -128,9 +130,9 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
             <p className="voice-clone__pending">
               <Loader2 size={14} className="animate-spin" />
               <span>
-                {`正在「${vendorLabel}」那边建这把音色，` +
-                  (spec.twoStep ? '先把录音传上去换一个文件号，再拿它建音色。' : '录音跟着请求一起发过去。') +
-                  '可能要几十秒，最长 2 分钟。关掉这扇窗不会取消它。'}
+                {spec.twoStep
+                  ? t('voice.clone.runningTwoStep', { vendor: vendorLabel })
+                  : t('voice.clone.runningOneStep', { vendor: vendorLabel })}
               </span>
             </p>
           )}
@@ -140,24 +142,24 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
               <CheckCircle2 size={16} />
               <div>
                 <span>
-                  建好了，音色 id 是 <code>{cloneResult}</code>
+                  {t('voice.clone.doneLabel')} <code>{cloneResult}</code>
                 </span>
                 <span className="voice-studio__hint">
-                  已经填进配音页那格「音色」，直接用就行。
+                  {t('voice.clone.doneHint')}
                 </span>
               </div>
             </div>
           )}
 
           <div className="voice-studio__clone-endpoints">
-            <span className="voice-studio__label">这一趟打到</span>
+            <span className="voice-studio__label">{t('voice.clone.targetsLabel')}</span>
             {cloneTargets.length === 0 ? (
-              <span className="voice-studio__hint">还没推导出地址，去配音配置里填上接口地址</span>
+              <span className="voice-studio__hint">{t('voice.clone.noTargets')}</span>
             ) : (
               cloneTargets.map((url) => <code key={url}>{url}</code>)
             )}
             <button className="voice-studio__link" onClick={() => setEditingEndpoint((value) => !value)}>
-              {showEndpointInput ? '收起' : cloneEndpoint ? '改地址' : '地址不对？改一个'}
+              {showEndpointInput ? t('voice.btn.collapse') : cloneEndpoint ? t('voice.clone.endpointEdit') : t('voice.clone.endpointNone')}
             </button>
           </div>
 
@@ -167,12 +169,12 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
                 className="settings-form-input"
                 type="text"
                 value={cloneEndpoint}
-                placeholder="复刻接口地址，留空＝用上面那条"
+                placeholder={t('voice.clone.endpointPlaceholder')}
                 onChange={(e) => setCloneEndpoint(e.target.value)}
                 disabled={cloning}
               />
               <p className="voice-studio__hint">
-                默认拿配音方案那一格的域名根去接复刻路径。网关只转发配音那条、或那一格留空时，这里单独填一个；只作用于这一次，不写回设置。
+                {t('voice.clone.endpointHint')}
               </p>
             </>
           )}
@@ -185,13 +187,13 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
           )}
 
           <p className="voice-studio__hint">
-            {`建好的音色留在「${vendorLabel}」的账号里，本应用删不掉，只能去对方控制台删。`}
+            {t('voice.clone.accountNote', { vendor: vendorLabel })}
           </p>
         </div>
 
         <div className="settings-modal__footer">
           <button className="settings-modal__cancel-btn" onClick={onClose}>
-            {done ? '关闭' : '取消'}
+            {done ? t('voice.btn.close') : t('voice.btn.cancel')}
           </button>
           {/* 不因为缺项而禁用：那等于把「你还差一步」这句话咽下去，用户只看到一个点不动的按钮 */}
           <button
@@ -199,7 +201,7 @@ export function VoiceCloneDialog({ vendor, onClose }: VoiceCloneDialogProps) {
             onClick={() => void (done ? onClose() : submit())}
             disabled={cloning}
           >
-            {cloning ? '复刻中…' : done ? '知道了' : '开始复刻'}
+            {cloning ? t('voice.clone.runningBtn') : done ? t('voice.btn.gotIt') : t('voice.btn.startClone')}
           </button>
         </div>
       </div>

@@ -36,6 +36,7 @@ import { getSettingsView, listProfiles, type ProfilesView, type SettingsView } f
 import { logsDir, userDataRoot } from './userDataStore'
 // 体积只有一把尺（#282①）：包里的 KB 要跟「按需组件」那一行念出同一个数
 import { formatBytes } from '../../../src/utils/formatBytes'
+import { t } from '../../../src/i18n/core'
 
 /**
  * 日志尾取多少行。按 `logger.ts` 那句「均值约 195 字节/行」折算约 230KB——
@@ -69,18 +70,18 @@ export interface DiagnosticsSnapshot {
 }
 
 function showValue(value: unknown): string {
-  if (value === null || value === undefined) return '（空）'
-  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (value === null || value === undefined) return t('main.dl.diag.empty')
+  if (typeof value === 'boolean') return value ? t('main.dl.diag.yes') : t('main.dl.diag.no')
   if (typeof value === 'number') return String(value)
   const text = String(value).trim()
-  if (!text) return '（空）'
+  if (!text) return t('main.dl.diag.empty')
   // 每段自由文本都要贴一个可指认的标签，否则读的人分不清「没填」和「读不出」
   return clampText(redactText(text))
 }
 
 /** 一个 `名字：值` 字段。值为空也要写出来——「没填」本身就是诊断信息 */
 function field(label: string, value: unknown): string {
-  return `${label}：${showValue(value)}`
+  return `${label}${t('main.dl.diag.colon')}${showValue(value)}`
 }
 
 /**
@@ -101,7 +102,7 @@ function isStatusFlag(key: string): boolean {
  * 新加一格凭据或文稿字段时，它自动出现在「跳过」那行里，而不是自动出现在正文里。
  */
 function renderSettings(settings: SettingsView): string[] {
-  const lines: string[] = ['== 配置摘要（磁盘上已保存的，不含任何凭据）==']
+  const lines: string[] = [t('main.dl.diag.settingsTitle')]
   const skipped: string[] = []
   for (const [key, value] of Object.entries(settings)) {
     if (isSensitiveKey(key) && !isStatusFlag(key)) {
@@ -110,25 +111,25 @@ function renderSettings(settings: SettingsView): string[] {
     }
     // AppID 指认的是「账号是哪一位」，不是「这一格能不能解密」，所以脱敏视图里留着它、这里只报有没有
     if (key === 'asrAppId') {
-      lines.push(field('转写 AppID', typeof value === 'string' && value.trim() ? '已填' : '未填'))
+      lines.push(field(t('main.dl.diag.appId'), typeof value === 'string' && value.trim() ? t('main.dl.diag.filled') : t('main.dl.diag.notFilled')))
       continue
     }
     lines.push(field(key, value))
   }
   lines.push(
     skipped.length
-      ? `（已跳过 ${skipped.length} 格：${skipped.join('、')}——按 #281 那张表，这些键名一律不进包）`
-      : '（这次脱敏视图里没有撞上凭据/原文键名的字段）'
+      ? t('main.dl.diag.skippedFields', { count: skipped.length, keys: skipped.join(t('main.comp.joinDun')) })
+      : t('main.dl.diag.noSkippedFields')
   )
   return lines
 }
 
 function renderProfiles(profiles: ProfilesView): string[] {
-  const lines: string[] = ['== 方案（几套 API 接入）==']
-  lines.push(field('每档上限', profiles.maxProfiles))
+  const lines: string[] = [t('main.dl.diag.profilesTitle')]
+  lines.push(field(t('main.dl.diag.maxProfiles'), profiles.maxProfiles))
   for (const [cap, list] of Object.entries(profiles.profiles)) {
     const used = profiles.defaultProfileId[cap as keyof ProfilesView['defaultProfileId']]
-    lines.push(`${cap}：${list.length} 套，当前使用 ${showValue(used)}`)
+    lines.push(t('main.dl.diag.capUsage', { cap, count: list.length, used: showValue(used) }))
     for (const profile of list) {
       const values: string[] = []
       for (const [key, value] of Object.entries(profile.values)) {
@@ -138,10 +139,10 @@ function renderProfiles(profiles: ProfilesView): string[] {
       const secrets = Object.entries(profile.secretStatus)
         .filter(([, status]) => status !== 'none')
         .map(([key, status]) => `${key}:${status}`)
-        .join('、')
+        .join(t('main.comp.joinDun'))
       lines.push(
         `  - ${profile.id}｜${showValue(profile.name)}｜${values.join('｜')}` +
-          `｜Key=${profile.keyStatus}${secrets ? `｜另有的凭据=${secrets}` : ''}`
+          `｜Key=${profile.keyStatus}${secrets ? `｜${t('main.dl.diag.extraSecrets')}=${secrets}` : ''}`
       )
     }
   }
@@ -150,20 +151,20 @@ function renderProfiles(profiles: ProfilesView): string[] {
 }
 
 function renderComponents(components: ComponentState[], engineInManifest: boolean | null): string[] {
-  const lines: string[] = ['== 本机组件 ==']
+  const lines: string[] = [t('main.dl.diag.componentsTitle')]
   if (components.length === 0) {
-    lines.push('（一份组件状态都没读到）')
+    lines.push(t('main.dl.diag.noComponents'))
     return lines
   }
   for (const item of components) {
     lines.push(
-      `${item.id}｜${showValue(item.title)}｜${item.installed ? '已装' : '未装'}` +
-        `｜本机 ${formatBytes(item.bytes)}｜本机版本=${showValue(item.localVersion)}` +
-        `｜清单版本=${showValue(item.remoteVersion)}｜建议动作=${item.action}` +
-        `｜清单有这条=${showValue(item.inManifest)}`
+      `${item.id}｜${showValue(item.title)}｜${item.installed ? t('main.dl.diag.installed') : t('main.dl.diag.notInstalled')}` +
+        `｜${t('main.dl.diag.localBytes')} ${formatBytes(item.bytes)}｜${t('main.dl.diag.localVersion')}=${showValue(item.localVersion)}` +
+        `｜${t('main.dl.diag.manifestVersion')}=${showValue(item.remoteVersion)}｜${t('main.dl.diag.action')}=${item.action}` +
+        `｜${t('main.dl.diag.inManifest')}=${showValue(item.inManifest)}`
     )
   }
-  lines.push(field('配音引擎在清单里', engineInManifest))
+  lines.push(field(t('main.dl.diag.engineInManifest'), engineInManifest))
   return lines
 }
 
@@ -179,9 +180,9 @@ function renderLogs(
   tail: string[] | null,
   tailSkipped: number
 ): string[] {
-  const lines: string[] = ['== 日志文件（userData/logs 里的那几份）==']
+  const lines: string[] = [t('main.dl.diag.logsTitle')]
   if (logs.length === 0) {
-    lines.push('（这一层没读到任何 app*.log）')
+    lines.push(t('main.dl.diag.noLogs'))
   } else {
     for (const item of logs) {
       lines.push(`${item.name}｜${formatBytes(item.bytes)}`)
@@ -190,12 +191,12 @@ function renderLogs(
   if (tail) {
     const head =
       tailSkipped > 0
-        ? `（以下取自 ${tailName} 的尾部 ${tail.length} 行，前面 ${tailSkipped} 行没带）`
-        : `（以下取自 ${tailName} 的全部 ${tail.length} 行）`
+        ? t('main.dl.diag.tailPart', { name: String(tailName), count: tail.length, skipped: tailSkipped })
+        : t('main.dl.diag.tailAll', { name: String(tailName), count: tail.length })
     lines.push(head)
     lines.push(...tail.map((line) => clampText(redactText(line))))
   } else {
-    lines.push('（这次没读到日志正文：目录没有、文件为空，或者正好被轮转挪走）')
+    lines.push(t('main.dl.diag.noLogBody'))
   }
   return lines
 }
@@ -208,22 +209,21 @@ function renderLogs(
  */
 export function renderDiagnostics(snap: DiagnosticsSnapshot): string {
   return [
-    'Vv Transcribe 诊断包',
-    '（本机生成，应用不会自己上传。凭据、文稿原文与绝对路径按 #281 那道闸门的规则隐去；' +
-      '日志正文落盘时已过同一道闸门，这里再对每行过一遍，为的是闸门之前写下的旧轮转档。）',
+    t('main.dl.diag.title'),
+    t('main.dl.diag.notice'),
     '',
-    field('导出时间', snap.exportedAt),
+    field(t('main.dl.diag.exportedAt'), snap.exportedAt),
     '',
-    '== 运行环境 ==',
-    field('应用版本', snap.appVersion),
-    field('运行方式', snap.packaged ? '打包安装版' : '开发版（未打包）'),
+    t('main.dl.diag.envTitle'),
+    field(t('main.dl.diag.appVersion'), snap.appVersion),
+    field(t('main.dl.diag.runMode'), snap.packaged ? t('main.dl.diag.packaged') : t('main.dl.diag.devBuild')),
     field('Electron', snap.electron),
     field('Chrome', snap.chrome),
     field('Node', snap.node),
-    field('平台', `${snap.platform} ${snap.arch}`),
-    field('系统版本', snap.osVersion),
-    field('界面语言', snap.locale),
-    field('数据目录名', snap.dataDirName),
+    field(t('main.dl.diag.platform'), `${snap.platform} ${snap.arch}`),
+    field(t('main.dl.diag.osVersion'), snap.osVersion),
+    field(t('main.dl.diag.uiLanguage'), snap.locale),
+    field(t('main.dl.diag.dataDir'), snap.dataDirName),
     '',
     ...renderSettings(snap.settings),
     '',
@@ -231,9 +231,9 @@ export function renderDiagnostics(snap: DiagnosticsSnapshot): string {
     '',
     ...renderComponents(snap.components, snap.engineInManifest),
     '',
-    '== 本机转写引擎 ==',
-    field('服务状态', snap.asrService.ready ? '已就绪' : '未就绪'),
-    field('失败原因', snap.asrService.error ?? '（无）'),
+    t('main.dl.diag.engineTitle'),
+    field(t('main.dl.diag.serviceState'), snap.asrService.ready ? t('main.dl.diag.ready') : t('main.dl.diag.notReady')),
+    field(t('main.dl.diag.failReason'), snap.asrService.error ?? t('main.dl.diag.none')),
     '',
     ...renderLogs(snap.logs, snap.tailName, snap.tail, snap.tailSkipped),
   ].join('\n')
@@ -329,9 +329,9 @@ export async function collectDiagnostics(): Promise<DiagnosticsSnapshot> {
   return {
     exportedAt: new Date().toISOString(),
     appVersion: app.getVersion(),
-    electron: process.versions.electron ?? '未知',
-    chrome: process.versions.chrome ?? '未知',
-    node: process.versions.node ?? '未知',
+    electron: process.versions.electron ?? t('main.dl.diag.unknown'),
+    chrome: process.versions.chrome ?? t('main.dl.diag.unknown'),
+    node: process.versions.node ?? t('main.dl.diag.unknown'),
     platform: process.platform,
     arch: process.arch,
     osVersion: process.getSystemVersion(),

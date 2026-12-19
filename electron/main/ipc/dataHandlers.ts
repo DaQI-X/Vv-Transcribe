@@ -10,6 +10,8 @@
  */
 import { auditLocalData, clearLocalData, type LocalDataAudit, type LocalDataClearResult } from '../services/localDataAudit'
 import { logger } from '../services/logger'
+// 相对路径引 core：这两个形状里的 error 直接显示在「本机数据与缓存」那一栏（#256）。
+import { t } from '../../../src/i18n/core'
 import { ipcHandle } from './guard'
 
 /** 失败时这一栏要回的形状：`items: []` 会让界面写成「什么都没占」，所以必须带上 error 让界面改口 */
@@ -42,11 +44,11 @@ export function registerDataHandlers() {
     'data:clear',
     (_event, ids: unknown) => {
       if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) {
-        return failedClear('清理项必须是一组 id')
+        return failedClear(t('main.misc.clearIdsShape'))
       }
       logger.userAction('Local data clear requested', { count: ids.length })
       return clearLocalData(ids as string[])
     },
-    (_message) => failedClear('清理没能完成')
+    (_message) => failedClear(t('main.misc.clearFailed'))
   )
 }

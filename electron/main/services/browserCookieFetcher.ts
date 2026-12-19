@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { logger } from './logger'
+import { t } from '../../../src/i18n/core'
 
 const NAVIGATION_TIMEOUT = 20_000
 const POST_NAVIGATION_WAIT = 10_000
@@ -91,7 +92,7 @@ export async function fetchCookiesFromUrl(url: string): Promise<CookieFetchResul
 
   const browserPath = findSystemBrowser()
   if (!browserPath) {
-    return { success: false, error: '未找到系统浏览器（Chrome/Edge）' }
+    return { success: false, error: t('main.dl.noSystemBrowser') }
   }
 
   const tempDir = join(tmpdir(), `transcribe-browser-${randomUUID()}`)
@@ -146,7 +147,7 @@ export async function fetchCookiesFromUrl(url: string): Promise<CookieFetchResul
     logger.info('BrowserCookieFetcher', 'Cookies fetched', { count: cookies.length })
 
     if (cookies.length === 0) {
-      return { success: false, error: '未获取到 cookies', tempDir }
+      return { success: false, error: t('main.dl.noCookies'), tempDir }
     }
 
     // 写入 Netscape 格式文件
@@ -156,7 +157,7 @@ export async function fetchCookiesFromUrl(url: string): Promise<CookieFetchResul
 
     return { success: true, cookiesPath, tempDir }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '无头浏览器启动失败'
+    const msg = err instanceof Error ? err.message : t('main.dl.browserLaunchFailed')
     logger.serviceError('BrowserCookieFetcher', 'fetchCookiesFromUrl', err)
     return { success: false, error: msg, tempDir }
   } finally {

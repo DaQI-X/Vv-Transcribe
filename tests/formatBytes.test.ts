@@ -113,8 +113,9 @@ describe('判据：体积换算只剩一把尺', () => {
    *   的粗口径（`约 24MB`），报错时用户要判断的是「还要不要重试」，不是精确体积。
    *   `ytDlpUpdate` 原本也在这一列，#413 落地候选源时那几句改用了换算器，已归位。
    * - `logger`：见上一条用例，它量的是自己那个按 1024 定义的日志上限。
-   * - `localASR` / `UploadStatus`：`${weightsMb}MB`，数字本来就出自档位表里按 MB 钉好的那一列，
-   *   手上没有字节数，套不进这个函数。
+   * - `localASR` / `UploadStatus`：档位表里按 MB 钉好的那一列直接拼进那句话，手上没有字节数，
+   *   套不进这个函数。#256 之后 localASR 那句整话进了字典，所以这一位现在是
+   *   `src/i18n/tables/mainAsr.ts` 的 `main.asr.tierSize`——字样换了持有者，没有多一处自己拼体积。
    */
   it('体积单位字样的持有者是这份清单', async () => {
     const unit = /(?:^|[^A-Za-z0-9_])(?:KB|MB|GB|TB)(?![A-Za-z0-9_-])/
@@ -128,11 +129,11 @@ describe('判据：体积换算只剩一把尺', () => {
     }
     expect(holders.sort()).toEqual(
       [
-        'electron/main/services/asr/localASR.ts',
         'electron/main/services/componentArchive.ts',
         'electron/main/services/componentService.ts',
         'electron/main/services/logger.ts',
         'src/components/transcription/UploadStatus.tsx',
+        'src/i18n/tables/mainAsr.ts',
         'src/utils/formatBytes.ts',
       ].sort(),
     )

@@ -38,6 +38,8 @@ import { asrEngineRepoDirs, hubCacheDir } from './asrModelUsage'
 import { clearClipCache, clipCacheStats } from './ttsClipCache'
 import { activeMediaTempDirs, MEDIA_TEMP_PREFIX } from './urlDownloader'
 import { listComponents, removeComponent } from './componentService'
+// 清单项的名字与说明、回给界面的 error/note 都要按界面语言现取（#256）；文案住在 main.ts 的 `main.localData.*`。
+import { t } from '../../../src/i18n/core'
 import { hasActiveTTSSynthesis } from './ttsService'
 import { isLocalEngineRunning as isLocalAsrEngineRunning } from './asrServiceManager'
 import { logger } from './logger'
@@ -153,7 +155,7 @@ async function removeTree(target: string): Promise<{ freed: number; error: strin
     await rm(target, { recursive: true, force: true })
     return { freed: bytes, error: null }
   } catch (err) {
-    return { freed: 0, error: `${errnoDetail(err)}（${target}）` }
+    return { freed: 0, error: t('main.localData.errWithTarget', { detail: errnoDetail(err), target }) }
   }
 }
 
@@ -247,7 +249,7 @@ async function clearEngineCache(): Promise<{ note: string | null }> {
   return {
     note:
       reclaimed.keptBytes > 0
-        ? `共享缓存里还有 ${formatBytes(reclaimed.keptBytes)} 被别的模型引着，那部分没动`
+        ? t('main.localData.blobsKept', { size: formatBytes(reclaimed.keptBytes) })
         : null,
   }
 }
@@ -313,7 +315,7 @@ async function clearDir(target: string): Promise<{ freed: number; error: string 
     // 这一层本来就没有（新用户从没跑过）是正常答案；站着的若是文件，就没有壳可留，整份删
     if (code === 'ENOENT') return { freed: 0, error: null }
     if (code === 'ENOTDIR') return removeTree(target)
-    return { freed: 0, error: `${errnoDetail(err)}（${target}）` }
+    return { freed: 0, error: t('main.localData.errWithTarget', { detail: errnoDetail(err), target }) }
   }
   return clearFiles(names.map((name) => join(target, name)))
 }
@@ -361,128 +363,128 @@ async function clearComponents(): Promise<{ freed: number; error: string | null;
     const out = await removeComponent(row.id)
     // 那一行的货只在引擎旧缓存里时 removeComponent 明说它删不到；这不算失败，
     // 下面 clearEngineCache 正是去删那一棵的
-    if (!out.ok && !out.outsideOnly && out.error) errors.push(`${row.title}：${out.error}`)
+    if (!out.ok && !out.outsideOnly && out.error) errors.push(t('main.localData.itemError', { title: row.title, error: out.error }))
   }
   const record = await removeTree(userDataPath('components', 'installed.json'))
   if (record.error) errors.push(record.error)
   if (isLocalAsrEngineRunning()) {
-    notes.push('本地转写引擎还在跑，引擎自己拉到 HuggingFace 缓存里的那份权重这次没动（停引擎后再清一次）')
+    notes.push(t('main.localData.engineRunningNote'))
   } else {
     const engine = await clearEngineCache()
     if (engine.note) notes.push(engine.note)
   }
   return {
     freed: before - (await componentsFootprint()).bytes,
-    error: errors.length ? errors.join('；') : null,
-    note: notes.length ? notes.join('；') : null,
+    error: errors.length ? errors.join(t('main.misc.joinSemi')) : null,
+    note: notes.length ? notes.join(t('main.misc.joinSemi')) : null,
   }
 }
 
-export const SPECS: ItemSpec[] = [
-  {
-    id: 'clips',
-    group: 'cache',
-    label: '配音片段缓存',
-    // 这几句原先写在设置页那格「配音片段缓存」的提示里。那一格并进这个清单了，口径必须跟着搬过来，
-    // 否则「改几个字重出一版只重配改过的段」这个机制就没人知道了。
-    detail:
-      '同一句话、同一套配音参数配过一次就留下，改几个字重出一版时只重配改过的那几段。' +
-      '换配音方案、模型、音色或倍速都会让旧片段作废，只有换 API Key 不作废（它不改听感）。' +
-      '清掉不影响已经配好的音轨和历史记录，只是下一批要重新调接口',
-    defaultOn: true,
-    size: async () => {
-      const stats = await clipCacheStats()
-      return { bytes: stats.bytes, files: stats.clips, error: null }
+/**
+ * 那份白名单本体。原先是一条模块级常量：界面语言要到 settingsService 读盘那一刻才写进 core，
+ * 常量会把缺档中文冻在 import 那一瞬，所以改成现取（下面两个出口各取一次）。清单项的文案都在字典里。
+ */
+function buildSpecs(): ItemSpec[] {
+  return [
+    {
+      id: 'clips',
+      group: 'cache',
+      label: t('main.localData.labelClips'),
+      // 这几句原先写在设置页那格「配音片段缓存」的提示里。那一格并进这个清单了，口径必须跟着搬过来，
+      // 否则「改几个字重出一版只重配改过的段」这个机制就没人知道了。
+      detail: t('main.localData.detailClips'),
+      defaultOn: true,
+      size: async () => {
+        const stats = await clipCacheStats()
+        return { bytes: stats.bytes, files: stats.clips, error: null }
+      },
+      clear: async () => {
+        if (hasActiveTTSSynthesis()) return { freed: 0, error: t('main.localData.clipsBusy') }
+        return { freed: await clearClipCache(), error: null }
+      },
     },
-    clear: async () => {
-      if (hasActiveTTSSynthesis()) return { freed: 0, error: '正在配音，先等这一批跑完再清片段缓存' }
-      return { freed: await clearClipCache(), error: null }
+    {
+      id: 'media',
+      group: 'cache',
+      label: t('main.localData.labelMedia'),
+      detail: t('main.localData.detailMedia'),
+      defaultOn: true,
+      size: sizeMedia,
+      clear: clearMedia,
     },
-  },
-  {
-    id: 'media',
-    group: 'cache',
-    label: '临时媒体',
-    detail: '转写与下载过程中拆出来的音视频，落在系统临时目录；正在播放或正在下载的那些会跳过',
-    defaultOn: true,
-    size: sizeMedia,
-    clear: clearMedia,
-  },
-  {
-    id: 'logs',
-    group: 'cache',
-    label: '运行日志',
-    detail: '出问题时排查用的记录，删掉之后应用会重新写；要发给开发者请先导出诊断包',
-    defaultOn: true,
-    size: () => sizeDir(logsDir()),
-    clear: () => clearDir(logsDir()),
-  },
-  {
-    id: 'dictionary',
-    group: 'cache',
-    label: '词库更新副本',
-    detail: '应用内更新下来的那版词库；删了会用安装包内置的那份，下次更新重新下载',
-    defaultOn: true,
-    size: () => sizeDir(dictionaryDir()),
-    clear: () => clearDir(dictionaryDir()),
-  },
-  {
-    id: 'components',
-    group: 'component',
-    label: '按需组件（配音引擎与模型、转写权重）',
-    detail: '就是上面「按需组件」那一栏装的东西，删了下次用要重新下载；正在被引擎占用时那一项会拒绝',
-    defaultOn: false,
-    size: componentsFootprint,
-    clear: clearComponents,
-  },
-  {
-    id: 'ytdlp',
-    group: 'component',
-    label: '链接解析组件的更新副本',
-    detail: '应用内更新过的 yt-dlp；删了会退回安装包内置的那一版，链接转写照样能用',
-    defaultOn: false,
-    size: () => sizeDir(userDataPath('bin')),
-    clear: () => clearDir(userDataPath('bin')),
-  },
-  {
-    id: 'records',
-    group: 'personal',
-    label: '历史记录与留住的稿子',
-    detail: '删了就找不回来：转写/配音/下载的账本，以及你勾了「留住」的那些正文与音轨',
-    defaultOn: false,
-    size: async () => {
-      const dir = await walk(recordsDir())
-      const copies = await sumFiles(await looseFiles(CORRUPT_HISTORY_PREFIX, recordsDir()))
-      return { bytes: dir.bytes + copies.bytes, files: dir.files, error: dir.error ?? copies.error }
+    {
+      id: 'logs',
+      group: 'cache',
+      label: t('main.localData.labelLogs'),
+      detail: t('main.localData.detailLogs'),
+      defaultOn: true,
+      size: () => sizeDir(logsDir()),
+      clear: () => clearDir(logsDir()),
     },
-    clear: async () => {
-      const dir = await clearDir(recordsDir())
-      const copies = await clearFiles(await looseFiles(CORRUPT_HISTORY_PREFIX, recordsDir()))
-      return { freed: dir.freed + copies.freed, error: dir.error ?? copies.error }
+    {
+      id: 'dictionary',
+      group: 'cache',
+      label: t('main.localData.labelDict'),
+      detail: t('main.localData.detailDict'),
+      defaultOn: true,
+      size: () => sizeDir(dictionaryDir()),
+      clear: () => clearDir(dictionaryDir()),
     },
-  },
-  {
-    id: 'settings',
-    group: 'personal',
-    label: '设置与 API Key',
-    detail:
-      '删了就找不回来：转写/校对/配音的方案、界面偏好，以及加密落盘的 API Key（要重新填）。' +
-      '当前会话内存里那份还在，下次保存设置会重新写出一份新的',
-    defaultOn: false,
-    size: async () => {
-      const paths = [settingsFile(), `${settingsFile()}.bak`, ...(await looseFiles(CORRUPT_SETTINGS_PREFIX))]
-      return sumFiles(paths)
+    {
+      id: 'components',
+      group: 'component',
+      label: t('main.localData.labelComponents'),
+      detail: t('main.localData.detailComponents'),
+      defaultOn: false,
+      size: componentsFootprint,
+      clear: clearComponents,
     },
-    clear: async () =>
-      clearFiles([settingsFile(), `${settingsFile()}.bak`, ...(await looseFiles(CORRUPT_SETTINGS_PREFIX))]),
-  },
-]
-
+    {
+      id: 'ytdlp',
+      group: 'component',
+      label: t('main.localData.labelYtdlp'),
+      detail: t('main.localData.detailYtdlp'),
+      defaultOn: false,
+      size: () => sizeDir(userDataPath('bin')),
+      clear: () => clearDir(userDataPath('bin')),
+    },
+    {
+      id: 'records',
+      group: 'personal',
+      label: t('main.localData.labelRecords'),
+      detail: t('main.localData.detailRecords'),
+      defaultOn: false,
+      size: async () => {
+        const dir = await walk(recordsDir())
+        const copies = await sumFiles(await looseFiles(CORRUPT_HISTORY_PREFIX, recordsDir()))
+        return { bytes: dir.bytes + copies.bytes, files: dir.files, error: dir.error ?? copies.error }
+      },
+      clear: async () => {
+        const dir = await clearDir(recordsDir())
+        const copies = await clearFiles(await looseFiles(CORRUPT_HISTORY_PREFIX, recordsDir()))
+        return { freed: dir.freed + copies.freed, error: dir.error ?? copies.error }
+      },
+    },
+    {
+      id: 'settings',
+      group: 'personal',
+      label: t('main.localData.labelSettings'),
+      detail: t('main.localData.detailSettings'),
+      defaultOn: false,
+      size: async () => {
+        const paths = [settingsFile(), `${settingsFile()}.bak`, ...(await looseFiles(CORRUPT_SETTINGS_PREFIX))]
+        return sumFiles(paths)
+      },
+      clear: async () =>
+        clearFiles([settingsFile(), `${settingsFile()}.bak`, ...(await looseFiles(CORRUPT_SETTINGS_PREFIX))]),
+    },
+  ]
+}
 /** 逐项体积。整颗读不出来时不返回半份清单，而是把 error 带回去让界面说「读不出来」 */
 export async function auditLocalData(): Promise<LocalDataAudit> {
   const items: LocalDataItem[] = []
   let error: string | null = null
-  for (const spec of SPECS) {
+  for (const spec of buildSpecs()) {
     try {
       const size = await spec.size()
       items.push({
@@ -497,7 +499,7 @@ export async function auditLocalData(): Promise<LocalDataAudit> {
       })
     } catch (err) {
       // 单项炸了只让那一项失去数字，别的项照样看得见；但界面必须知道这一栏是不全的
-      error = `${spec.label}：${err instanceof Error ? err.message : String(err)}`
+      error = t('main.localData.itemError', { title: spec.label, error: err instanceof Error ? err.message : String(err) })
       items.push({
         id: spec.id,
         group: spec.group,
@@ -516,18 +518,19 @@ export async function auditLocalData(): Promise<LocalDataAudit> {
 }
 
 /**
- * 按勾选项删除。未知 id 直接拒绝（白名单就是上面那份 SPECS，界面传什么都删不到别的路径）。
+ * 按勾选项删除。未知 id 直接拒绝（白名单就是上面那份 buildSpecs()，界面传什么都删不到别的路径）。
  * 一项失败不会中断其余项，成功/失败各自带原话回，界面逐条念——用户勾了六项，
  * 不该因为其中一项被引擎占着就前五项白删。
  */
 export async function clearLocalData(ids: string[]): Promise<LocalDataClearResult> {
-  const picked = SPECS.filter((spec) => ids.includes(spec.id))
-  const unknown = ids.filter((id) => !SPECS.some((spec) => spec.id === id))
+  const specs = buildSpecs()
+  const picked = specs.filter((spec) => ids.includes(spec.id))
+  const unknown = ids.filter((id) => !specs.some((spec) => spec.id === id))
   if (unknown.length) {
-    return { ok: false, freed: 0, cleared: [], failed: [], note: null, error: `不认识的清理项：${unknown.join('、')}` }
+    return { ok: false, freed: 0, cleared: [], failed: [], note: null, error: t('main.localData.unknownItems', { items: unknown.join(t('main.misc.joinDun')) }) }
   }
   if (picked.length === 0) {
-    return { ok: false, freed: 0, cleared: [], failed: [], note: null, error: '没有勾选任何要清理的项目' }
+    return { ok: false, freed: 0, cleared: [], failed: [], note: null, error: t('main.localData.nothingPicked') }
   }
   let freed = 0
   const cleared: string[] = []
@@ -550,7 +553,7 @@ export async function clearLocalData(ids: string[]): Promise<LocalDataClearResul
     freed,
     cleared,
     failed,
-    note: notes.length ? notes.join('；') : null,
+    note: notes.length ? notes.join(t('main.misc.joinSemi')) : null,
     error: null,
   }
 }

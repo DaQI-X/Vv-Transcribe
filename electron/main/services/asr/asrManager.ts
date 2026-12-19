@@ -23,6 +23,8 @@ import { cancelInstall, installComponent, type ComponentProgress, type Component
 import { isModelCached } from '../asrModelUsage'
 import { normalizeLocalModel, type LocalModelTier } from '../settingsService'
 import { logger } from '../logger'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）
+import { t } from '../../../../src/i18n/core'
 
 const TAG = 'ASRManager'
 
@@ -105,7 +107,7 @@ async function fetchLocalWeights(
   const id = `asr-model-${tier}`
   const stopped = await stopLocalEngineOnRequest()
   if (!stopped.ok) {
-    throw new Error(stopped.error ?? '本地转写引擎没能停下来，没法安全地替换模型权重')
+    throw new Error(stopped.error ?? t('main.asr.engineStopFail'))
   }
 
   // done/total 是「整批」口径（下载器把上一棒的字节数累加进 base，分母取清单那一条的总字节），
@@ -147,14 +149,17 @@ async function fetchLocalWeights(
         })
       }
     )
-    throw new Error('模型权重下载已取消')
+    // 取消必须以取消收口：tests/asrWeightFetch.test.ts:205/223 用 toThrow('模型权重下载已取消')
+    // 钉这一条。中文值与原来逐字相同，所以那两条断言照过
+    throw new Error(t('main.asr.weightCanceled'))
   }
 
   const back = await restartLocalEngine(tier)
-  // 装失败 + 起不来时两句都要：只报「引擎没起来」会把人支去重启应用，而真正坏的是那一趟下载
-  const installNote = result.ok || !result.error ? '' : `（模型权重下载也没成：${result.error}）`
+  // 装失败 + 起不来时两句都要：只报「引擎没起来」会把人支去重启应用，而真正坏的是那一趟下载。
+  // tests/asrWeightFetch.test.ts:194 断的是拼好后的整串，中文那条键的值与原来一字不差
+  const installNote = result.ok || !result.error ? '' : t('main.asr.installNote', { error: result.error })
   if (!back.ok) {
-    throw new Error(`${back.error ?? '本地转写引擎没能重新启动，请重新启动应用'}${installNote}`)
+    throw new Error(`${back.error ?? t('main.asr.engineRestartFail')}${installNote}`)
   }
   if (!result.ok) {
     logger.warn(TAG, 'App-side weight fetch failed, letting the engine download it', {
@@ -189,7 +194,7 @@ export async function runTranscription(
       logger.info(TAG, 'Cloud transcription succeeded', { segments: segments.length })
       return { segments, provider: 'cloud' }
     } catch (err) {
-      cloudError = err instanceof Error ? err.message : '云端转写失败'
+      cloudError = err instanceof Error ? err.message : t('main.asr.cloudFail')
       // 只取 message：云端那次失败的 stack 里带的是上传用的临时 wav 路径，对本机排查没别的作用
       logger.warn(TAG, 'Cloud transcription failed, falling back to local', { message: cloudError })
     }
@@ -210,8 +215,8 @@ export async function runTranscription(
     // 云端失败后本地也不可用时，两条原因都要给出，否则真实失败原因会被掩盖
     throw new Error(
       cloudError
-        ? `云端转写失败：${cloudError}；本地转写引擎也不可用（${status.error}）`
-        : status.error || '本地转写引擎未运行，请重新启动应用',
+        ? t('main.asr.cloudAndLocalFail', { cloud: cloudError, local: status.error ?? '' })
+        : status.error || t('main.asr.engineNotRunning'),
     )
   }
 
@@ -225,7 +230,7 @@ export async function runTranscription(
   await fetchLocalWeights(tier, options.onProgress, options.signal)
   const aligned = await ensureLocalTier(tier)
   if (!aligned.ok) {
-    throw new Error(aligned.error || '本地转写引擎没能切到这套配置要用的档位，请重试或重启应用')
+    throw new Error(aligned.error || t('main.asr.tierSwitchFail'))
   }
   const local = getLocalProvider()
   // 档位来自设置的 asrLocalModel，不是 asrModel：后者是云端模型名，用户填的是 API 服务商的型号

@@ -13,7 +13,8 @@
  * 五条不许松的约束，分别长在哪：
  * 1. **默认关**：`settings.agentApi` 经 `normalizeAgentApi` 读成 `'on' | 'off'`，白名单外的值一律
  *    `'off'`（fail-closed：这一项的失败方向是「多开了一个端口」，而多开一个端口没有任何人会来报告）。
- *    #385 起这一格在设置「关于与更新」里（只有 macOS 出现，因为 `vv` 只随 mac 安装包交付），
+ *    #385 起这一格在设置「关于与更新」里（随包带 `vv` 客户端的平台才出现：mac 的 `bin/vv`、
+ *    Windows 的 `bin/vv.cmd`，见 electron-builder.cjs 的 extraResources 分支），
  *    **保存即生效**：启动时读一次磁盘，之后由 `settings:save` 在主进程侧当场起或停。
  *    这一条与 `asrEngineAuth` 从此不同口径——那个仍是磁盘手改 + 重启生效，因为它没有可决定的内容。
  * 2. **只绑 127.0.0.1**：地址是写死的常量，不读配置、也不写 `localhost`——`localhost` 在现代解析里

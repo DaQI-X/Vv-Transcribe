@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import { Info, Check, AlertTriangle } from 'lucide-react'
 import { Popover } from '@/components/ui/Popover'
+import { useI18n } from '@/i18n'
 import type { SegmentDiff } from '@/types/reference'
 
 interface DiffPanelProps {
@@ -17,6 +18,7 @@ interface DiffPanelProps {
 }
 
 export function DiffPanel({ diff, onAcceptAll, mode = 'reference' }: DiffPanelProps) {
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
 
   if (!diff.hasDifference && diff.referenceIssues.length === 0) return null
@@ -29,20 +31,20 @@ export function DiffPanel({ diff, onAcceptAll, mode = 'reference' }: DiffPanelPr
       <div className="diff-panel__header" onClick={() => setExpanded(!expanded)}>
         <span className="diff-panel__toggle">{expanded ? '▾' : '▸'}</span>
         {hasDiff && (
-          <span className="diff-panel__count">{diff.totalChanges} 处差异</span>
+          <span className="diff-panel__count">{t('home.diff.changes', { count: diff.totalChanges })}</span>
         )}
         {issueCount > 0 && (
           <span className="diff-panel__issue-count">
-            <AlertTriangle size={12} /> {issueCount} 处参考稿疑问
+            <AlertTriangle size={12} /> {t('home.diff.issues', { count: issueCount })}
           </span>
         )}
-        <span className="diff-panel__label">{mode === 'proofread' ? '校对结果' : '参考稿对比'}</span>
+        <span className="diff-panel__label">{mode === 'proofread' ? t('home.diff.proofreadLabel') : t('home.diff.referenceLabel')}</span>
         {onAcceptAll && hasDiff && (
           <button
             className="diff-panel__accept-all-btn"
             onClick={(e) => { e.stopPropagation(); onAcceptAll() }}
           >
-            <Check size={12} /> 采纳修正
+            <Check size={12} /> {t('home.diff.accept')}
           </button>
         )}
       </div>
@@ -89,7 +91,7 @@ export function DiffPanel({ diff, onAcceptAll, mode = 'reference' }: DiffPanelPr
                 return (
                   <Popover
                     key={idx}
-                    content={<span className="diff-panel__no-explanation"><Info size={12} /> 暂无解释</span>}
+                    content={<span className="diff-panel__no-explanation"><Info size={12} /> {t('home.diff.noExplain')}</span>}
                     trigger="click"
                     placement="top"
                   >
@@ -103,17 +105,17 @@ export function DiffPanel({ diff, onAcceptAll, mode = 'reference' }: DiffPanelPr
           {issueCount > 0 && (
             <div className="diff-panel__reference-issues">
               <div className="diff-panel__issues-title">
-                <AlertTriangle size={12} /> 参考稿疑问
+                <AlertTriangle size={12} /> {t('home.diff.issueTitle')}
               </div>
               {diff.referenceIssues.map((issue, idx) => (
                 <div key={idx} className="diff-panel__issue-item">
                   <div className="diff-panel__issue-text">
-                    <span className="diff-panel__issue-label">原文</span>
+                    <span className="diff-panel__issue-label">{t('home.diff.original')}</span>
                     <span className="diff-panel__issue-value">{issue.text}</span>
                     {issue.suggestion && (
                       <>
                         <span className="diff-panel__issue-arrow">→</span>
-                        <span className="diff-panel__issue-label">建议</span>
+                        <span className="diff-panel__issue-label">{t('home.diff.suggestion')}</span>
                         <span className="diff-panel__issue-suggestion">{issue.suggestion}</span>
                       </>
                     )}

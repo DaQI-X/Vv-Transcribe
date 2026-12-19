@@ -7,11 +7,18 @@ import { applyASRErrorCorrections } from './ruleProofread'
 import { ASR_ERROR_MAP, ASR_USAGE_DISTINCTIONS, type ASRErrorEntry } from './asrErrorMap'
 import { lookupMultipleWords } from './dictionaryService'
 import type { DifferenceItem, ExplanationResult } from './ai/types'
+// 相对路径：electron 的构建入口没有 `@` 别名，lib 里也没有 DOM（见 ipc/guard.ts 同款注释）
+import { t, type MessageKey } from '../../../src/i18n/core'
 
-const CATEGORY_LABEL: Record<string, string> = {
-  同音字: '语音识别常见同音误听',
-  成语错误: '成语固定写法',
-  用词规范: '用词规范',
+/**
+ * 误听表的三个类目 → 界面读的那句说明。
+ * 键是 asrErrorMap 里 `category` 的原值（那是数据、按等值取用，不是文案），值存**键名**而不是
+ * `t(...)` 的结果：模块级取值会把语言钉死在 import 那一刻，切了英文这里还是中文。
+ */
+const CATEGORY_LABEL: Record<string, MessageKey> = {
+  同音字: 'main.ai.proof.catHomophone',
+  成语错误: 'main.ai.proof.catIdiom',
+  用词规范: 'main.ai.proof.catUsage',
 }
 
 export interface LocalChange {
@@ -28,8 +35,10 @@ export interface LocalSegmentResult {
 }
 
 function describeEntry(entry: ASRErrorEntry): string {
-  const label = CATEGORY_LABEL[entry.category] ?? entry.category
-  return entry.note ? `${label}（${entry.note}）` : label
+  // 认不出的类目名原样回显：asrErrorMap 里 `category` 是新加的、还没进字典的那一类
+  const key = CATEGORY_LABEL[entry.category]
+  const label = key ? t(key) : entry.category
+  return entry.note ? t('main.ai.proof.entryNote', { label, note: entry.note }) : label
 }
 
 /**
@@ -113,14 +122,18 @@ export async function explainDifferencesLocally(
       return {
         explanation:
           hit.kind === 'rule'
-            ? `${describeEntry(hit.entry)}：「${hit.entry.wrong}」应为「${hit.entry.correct}」`
-            : `同音近义词，按语义判断：${hit.entry.note ?? ''}`,
+            ? t('main.ai.proof.ruleHit', {
+                label: describeEntry(hit.entry),
+                wrong: hit.entry.wrong,
+                correct: hit.entry.correct,
+              })
+            : t('main.ai.proof.distinction', { note: hit.entry.note ?? '' }),
         dictionaryHint: hints[hit.entry.correct],
       }
     }
     const definition = hints[hit.item.corrected]
     return {
-      explanation: '以参考稿为准',
+      explanation: t('main.ai.proof.refWins'),
       dictionaryHint: definition,
     }
   })

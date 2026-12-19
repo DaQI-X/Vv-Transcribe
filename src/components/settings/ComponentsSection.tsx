@@ -23,20 +23,37 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { toast } from '@/components/ui/Toast'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
+import { sentenceGap, t, useI18n } from '@/i18n'
 import type { ComponentPhase, ComponentProgress, ComponentPurpose, ComponentResult, ComponentState } from '@/types/component'
 import { formatBytes } from '@/utils/formatBytes'
 
-/** 阶段名按主进程真正在做的事分三种说；「下载中 30%」套在解压上是骗人 */
+/**
+ * 阶段名按主进程真正在做的事分三种说；「下载中 30%」套在解压上是骗人。
+ * 三张表都写成 getter：表在模块加载时就建好了，写字面量等于把中文冻在切语言之前，
+ * 而这三个值是在每次渲染里取的。
+ */
 const PHASE_LABEL: Record<ComponentPhase, string> = {
-  download: '下载中',
-  extract: '解压中',
-  verify: '校验中',
+  get download() {
+    return t('components.phase.download')
+  },
+  get extract() {
+    return t('components.phase.extract')
+  },
+  get verify() {
+    return t('components.phase.verify')
+  },
 }
 
 const ACTION_LABEL: Record<ComponentState['action'], string> = {
-  install: '下载',
-  update: '更新',
-  repair: '重新下载',
+  get install() {
+    return t('components.action.install')
+  },
+  get update() {
+    return t('components.action.update')
+  },
+  get repair() {
+    return t('components.action.repair')
+  },
   none: '',
 }
 
@@ -46,8 +63,8 @@ const ACTION_LABEL: Record<ComponentState['action'], string> = {
  * 顺序按应用的主流程：先转写再配音。
  */
 const GROUPS: { purpose: ComponentPurpose; label: string }[] = [
-  { purpose: 'asr', label: '本地转写用' },
-  { purpose: 'tts', label: '字幕配音用' },
+  { purpose: 'asr', get label() { return t('components.group.asr') } },
+  { purpose: 'tts', get label() { return t('components.group.tts') } },
 ]
 
 /**
@@ -59,21 +76,33 @@ const GROUPS: { purpose: ComponentPurpose; label: string }[] = [
 function describe(s: ComponentState): string {
   if (!s.installed) {
     return s.inManifest === false
-      ? '这个版本没有发布对应的下载包'
+      ? t('components.state.noRelease')
       : s.remoteBytes !== null
-        ? `未安装，下载约 ${formatBytes(s.remoteBytes)}`
-        : '未安装'
+        ? t('components.state.notInstalled', { size: formatBytes(s.remoteBytes) })
+        : t('components.state.notInstalledShort')
   }
-  const size = `占用 ${formatBytes(s.bytes)}`
-  if (s.localVersion === null) return `已在组件目录里（无版本记录），${size}`
-  if (s.inManifest === null) return `v${s.localVersion}，${size}（还没和清单对过）`
-  if (s.inManifest === false) return `v${s.localVersion}，${size}（清单里没有它的下载包）`
+  const size = formatBytes(s.bytes)
+  if (s.localVersion === null) return t('components.state.untracked', { size })
+  if (s.inManifest === null) {
+    return t('components.state.unchecked', { version: s.localVersion, size })
+  }
+  if (s.inManifest === false) {
+    return t('components.state.noPackage', { version: s.localVersion, size })
+  }
   return s.action === 'none'
-    ? `v${s.localVersion}，${size}，已是本版可用的最新`
-    : `v${s.localVersion}，${size}；本版认的是 v${s.remoteVersion}`
+    ? t('components.state.upToDate', { version: s.localVersion, size })
+    : t('components.state.behind', {
+        version: s.localVersion,
+        size,
+        // `action !== 'none'` 就是清单里给了更新，这一格有新版号
+        remoteVersion: s.remoteVersion ?? '',
+      })
 }
 
 export function ComponentsSection() {
+  // 订阅语言：这一栏的文案大半在 describe 与那几张表里现取，但不订阅就不重画。
+  // 组件里取到的 t 与模块级那个是同一个函数，模块级那份是给表与 describe 用的。
+  const { t } = useI18n()
   const [states, setStates] = useState<ComponentState[] | null>(null)
   /** 磁盘那一份读不出来时给的原因；不能只留 null，否则这一栏会一直「读取中...」而没人知道为什么 */
   const [listError, setListError] = useState<string | null>(null)
@@ -108,9 +137,9 @@ export function ComponentsSection() {
     // 读失败时不回那一份 []：表格里「一个组件都没有」和「磁盘读不出来」是两句话，
     // 后者只有顶部那一行加 toast 能说清
     if (snapshot.error === null) setStates(snapshot.components)
-    else toast.error(`按需组件状态读不出来：${snapshot.error}`, 10000)
+    else toast.error(t('components.toast.listUnreadable', { reason: snapshot.error }), 10000)
     setBusy(busyNow)
-  }, [api])
+  }, [api, t])
 
   useEffect(() => {
     mounted.current = true
@@ -127,7 +156,7 @@ export function ComponentsSection() {
 
   /** 失败一律走 toast；看着像系统拦住了写入/执行时，顺手给一个能点的「打开隐私设置」 */
   const reportFailure = useCallback((result: ComponentResult) => {
-    const message = result.error || '操作失败'
+    const message = result.error || t('ipc.failFallback')
     if (result.canceled) {
       // 用户自己按的取消，与链接转写那两条链路口径一致（FileUploader 用的也是 info）：
       // 红色失败条会让人以为下载坏了，继而反复重试
@@ -138,12 +167,12 @@ export function ComponentsSection() {
       toast.error(
         message,
         10000,
-        api ? { label: '打开隐私设置', onClick: () => void api.openSystemSettings() } : undefined
+        api ? { label: t('components.action.openPrivacy'), onClick: () => void api.openSystemSettings() } : undefined
       )
     } else {
       toast.error(message, 10000)
     }
-  }, [api])
+  }, [api, t])
 
   const setTaskPending = (id: string, kind: 'install' | 'remove' | 'cancel' | null) => {
     setPending((prev) => {
@@ -164,12 +193,17 @@ export function ComponentsSection() {
       if (result.ok || result.components.length > 0) setStates(result.components)
       if (!result.ok) {
         // 清单读不通时组件列表仍是有用的那一份，所以只报原因，不假装磁盘也坏了
-        toast.error(`检查清单失败：${result.error || '未知原因'}`, 10000)
+        toast.error(t('components.toast.checkFailed', { reason: result.error || t('components.unknownReason') }), 10000)
       } else {
-        toast.success('已和组件清单对过版本')
+        toast.success(t('components.toast.checked'))
       }
     } catch (err) {
-      toast.error(`检查清单失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.checkFailed', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setChecking(false)
     }
@@ -184,12 +218,17 @@ export function ComponentsSection() {
       if (!mounted.current) return
       if (result.ok) {
         applyState(result.state)
-        toast.success('组件已装上，可以直接用了')
+        toast.success(t('components.toast.installed'))
       } else {
         reportFailure(result)
       }
     } catch (err) {
-      toast.error(`下载组件失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.installFailed', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) {
         setTaskPending(id, null)
@@ -209,7 +248,7 @@ export function ComponentsSection() {
     setTaskPending(id, 'cancel')
     try {
       const result = await api.cancelComponentInstall(id)
-      if (!result.ok && mounted.current) toast.info(result.error || '这个组件现在没有在下载')
+      if (!result.ok && mounted.current) toast.info(result.error || t('components.toast.notDownloading'))
     } finally {
       if (mounted.current) setTaskPending(id, null)
     }
@@ -223,12 +262,17 @@ export function ComponentsSection() {
       if (!mounted.current) return
       if (result.ok) {
         applyState(result.state)
-        toast.success('已删除，磁盘空间已释放')
+        toast.success(t('components.toast.removed'))
       } else {
         reportFailure(result)
       }
     } catch (err) {
-      toast.error(`删除组件失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.removeFailed', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setTaskPending(id, null)
     }
@@ -241,12 +285,18 @@ export function ComponentsSection() {
     try {
       const result = await api.stopLocalVoiceEngine()
       if (!mounted.current) return
-      if (result.ok) toast.success(result.stopped ? '本地配音引擎已停止' : '本地配音引擎本来就没在跑')
-      else toast.error(result.error || '停止本地配音引擎失败', 10000)
+      if (result.ok) {
+        toast.success(result.stopped ? t('components.toast.ttsStopped') : t('components.toast.ttsIdle'))
+      } else toast.error(result.error || t('components.toast.ttsStopFailed'), 10000)
       // 停没停成以主进程为准，界面不自记一份「我觉得它停了」
       void refresh()
     } catch (err) {
-      toast.error(`停止本地配音引擎失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.ttsStopError', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setStopping(false)
     }
@@ -262,11 +312,17 @@ export function ComponentsSection() {
     try {
       const result = await api.stopLocalEngine()
       if (!mounted.current) return
-      if (result.ok) toast.success(result.stopped ? '本地转写引擎已停止' : '本地转写引擎本来就没在跑')
-      else toast.error(result.error || '停止本地转写引擎失败', 10000)
+      if (result.ok) {
+        toast.success(result.stopped ? t('components.toast.asrStopped') : t('components.toast.asrIdle'))
+      } else toast.error(result.error || t('components.toast.asrStopFailed'), 10000)
       void refresh()
     } catch (err) {
-      toast.error(`停止本地转写引擎失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.asrStopError', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setStoppingAsr(false)
     }
@@ -282,11 +338,16 @@ export function ComponentsSection() {
     try {
       const result = await api.restartLocalEngine()
       if (!mounted.current) return
-      if (result.ok) toast.success('本地转写引擎已重启，可以直接开始转写')
-      else toast.error(result.error || '本地转写引擎重启失败，请稍后再试', 10000)
+      if (result.ok) toast.success(t('components.toast.asrRestarted'))
+      else toast.error(result.error || t('components.toast.asrRestartFailed'), 10000)
       void refresh()
     } catch (err) {
-      toast.error(`本地转写引擎重启失败：${err instanceof Error ? err.message : String(err)}`, 10000)
+      toast.error(
+        t('components.toast.asrRestartError', {
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+        10000
+      )
     } finally {
       if (mounted.current) setRestartingAsr(false)
     }
@@ -320,7 +381,7 @@ export function ComponentsSection() {
               {PHASE_LABEL[p.phase]}
               {p.step ? ` ${p.step}` : ''} {formatBytes(p.done)}
               {p.total > 0 ? ` / ${formatBytes(p.total)}` : ''}
-              {percent !== null ? `（${percent}%）` : ''}
+              {percent !== null ? t('ui.paren', { inner: `${percent}%` }) : ''}
             </span>
           </div>
         )}
@@ -335,8 +396,10 @@ export function ComponentsSection() {
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 14px', fontSize: 12 }}
             >
               <Download size={12} />
-              {task === 'install' ? '处理中...' : ACTION_LABEL[s.action]}
-              {s.action === 'update' && s.remoteVersion ? `到 v${s.remoteVersion}` : ''}
+              {task === 'install' ? t('components.btn.working') : ACTION_LABEL[s.action]}
+              {s.action === 'update' && s.remoteVersion
+                ? t('components.btn.updateTo', { version: s.remoteVersion })
+                : ''}
             </button>
           )}
           {p && (
@@ -346,7 +409,7 @@ export function ComponentsSection() {
               disabled={task === 'cancel'}
               className="settings-modal__dict-update-btn"
             >
-              {task === 'cancel' ? '取消中...' : '取消下载'}
+              {task === 'cancel' ? t('components.btn.canceling') : t('components.btn.cancelDownload')}
             </button>
           )}
           {s.installed && !p && (
@@ -358,7 +421,7 @@ export function ComponentsSection() {
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
               <Trash2 size={12} />
-              {task === 'remove' ? '删除中...' : '删除'}
+              {task === 'remove' ? t('components.btn.removing') : t('components.btn.remove')}
             </button>
           )}
         </div>
@@ -368,7 +431,7 @@ export function ComponentsSection() {
 
   return (
     <div className="settings-form-group">
-      <label className="settings-form-label">按需组件</label>
+      <label className="settings-form-label">{t('components.title')}</label>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <button
           type="button"
@@ -378,7 +441,7 @@ export function ComponentsSection() {
           style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
           <RefreshCw size={12} />
-          {checking ? '检查中...' : '检查清单'}
+          {checking ? t('components.btn.checking') : t('components.btn.check')}
         </button>
         {busy?.engineRunning && (
           <button
@@ -389,7 +452,7 @@ export function ComponentsSection() {
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             <Square size={12} />
-            {stopping ? '停止中...' : '停止本地配音引擎'}
+            {stopping ? t('components.btn.stopping') : t('components.btn.stopTts')}
           </button>
         )}
         {/*
@@ -406,7 +469,7 @@ export function ComponentsSection() {
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             <Square size={12} />
-            {stoppingAsr ? '停止中...' : '停止本地转写引擎'}
+            {stoppingAsr ? t('components.btn.stopping') : t('components.btn.stopAsr')}
           </button>
         )}
         {busy && !busy.asrEngineRunning && (
@@ -418,15 +481,15 @@ export function ComponentsSection() {
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
             <RefreshCw size={12} />
-            {restartingAsr ? '重启中...' : '重启本地转写引擎'}
+            {restartingAsr ? t('components.btn.restarting') : t('components.btn.restartAsr')}
           </button>
         )}
         <span style={{ fontSize: 11, color: '#9AA5B8' }}>
           {states === null
             ? listError
-              ? '组件状态读不出来'
-              : '读取中...'
-            : `合计占用 ${formatBytes(totalBytes)}`}
+              ? t('components.state.readFailed')
+              : t('components.state.loading')
+            : t('components.total', { size: formatBytes(totalBytes) })}
         </span>
       </div>
       {/*
@@ -435,11 +498,9 @@ export function ComponentsSection() {
         因为面板里的「删除」只动应用自己下载的副本（#439 那台机器就是这么显示着已安装的）。
       */}
       <span className="settings-form-hint">
-        下面这些组件不随安装包分发，缺哪个下哪个：引擎取我们仓库的 Release 资产，
-        模型取 HuggingFace 上游仓库里钉死的那个提交。两条都按文件指纹校验过才会替换现有组件，
-        中途失败或取消都不会留下半份。这里的「删除」只清应用自己下载的副本；
-        本地转写引擎早先自己拉过一份模型缓存，那份要在「清空本机数据」里整体清。
-        {busy?.synthesizing && '（有一批字幕配音正在逐段合成，等它跑完或先取消这一批，才能动组件）'}
+        {t('components.intro')}
+        {busy?.synthesizing && sentenceGap()}
+        {busy?.synthesizing && t('components.busyNote')}
       </span>
 
       {GROUPS.map((g) => {

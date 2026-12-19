@@ -202,6 +202,13 @@ export const DEFAULT_PROFILE_IDS: DefaultProfileId = {
   tts: 'tts-default',
 }
 
+/**
+ * 落进 settings.json 的方案名，不是每次现取的话术：迁移与新建都把它写进磁盘（见 279 行那个用法），
+ * 所以 #256 不动它——换成 `t(...)` 等于「切一次英文界面就往用户配置里写一种语言」，
+ * 切回来还在，用户自建方案的排序也会跟着变。且测试按中文字面回读
+ * （`tests/settingsPersistence.test.ts`、`tests/settingsProfiles.test.ts` 里的 `'默认'` 断言）。
+ * 界面上要显示成 Default，归渲染层那一片按 id（`asr-default` 等）映射，不归这里。
+ */
 export const DEFAULT_PROFILE_NAME = '默认'
 
 /**

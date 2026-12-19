@@ -32,13 +32,16 @@ import { compareWithReference } from '@/utils/referenceComparator'
 import { computeSegmentDiff } from '@/utils/segmentDiff'
 import { alignReferenceToSegments } from '@/utils/textAlignment'
 import { alignCorrectedToSegments } from '@/utils/correctedTextAlignment'
+import { useI18n, t } from '@/i18n'
+import type { MessageKey } from '@/i18n'
 import type { ExportFormat } from '@/types/transcription'
 import type { SegmentDiff, DiffExplanation, ReferenceIssue } from '@/types/reference'
 
-const FORMAT_OPTIONS: { key: ExportFormat; label: string }[] = [
-  { key: 'srt', label: 'SRT 字幕文件' }, { key: 'vtt', label: 'VTT 字幕文件' },
-  { key: 'tsv', label: '台词表 TSV（时间码 + 台词）' }, { key: 'txt', label: '纯文本 TXT' },
-  { key: 'json', label: 'JSON 数据' }, { key: 'md', label: 'Markdown 文档' },
+/** 导出格式那张表在取值时查字典：写成模块级常量就把中文冻在 import 那一刻 */
+const formatOptions = (): { key: ExportFormat; label: string }[] => [
+  { key: 'srt', label: t('home.format.srt') }, { key: 'vtt', label: t('home.format.vtt') },
+  { key: 'tsv', label: t('home.format.tsv') }, { key: 'txt', label: t('home.format.txt') },
+  { key: 'json', label: t('home.format.json') }, { key: 'md', label: t('home.format.md') },
 ]
 
 interface DifferenceItem { original: string; corrected: string; context: string }
@@ -91,11 +94,12 @@ function mapIssuesToSegments(
 }
 
 function ReferenceBubble({ fileName, onClear, disabled }: { fileName: string; onClear: () => void; disabled?: boolean }) {
+  const { t } = useI18n()
   return (
     <div className="reference-bubble">
       <FileText className="reference-bubble__icon" size={14} />
       <span className="reference-bubble__name" title={fileName}>{fileName}</span>
-      <button className="reference-bubble__close" onClick={onClear} disabled={disabled} title="清除参考">
+      <button className="reference-bubble__close" onClick={onClear} disabled={disabled} title={t('home.editor.clearRef')}>
         <X size={10} />
       </button>
     </div>
@@ -103,6 +107,7 @@ function ReferenceBubble({ fileName, onClear, disabled }: { fileName: string; on
 }
 
 export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
+  const { t } = useI18n()
   const { segments, updateSegment, asrProvider, asrLanguage, fileName } = useTranscriptionStore()
   const { activeSegmentId, seekToTime, setActiveSegment } = usePlayerStore()
   const {
@@ -118,7 +123,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
   // 不是禁用了事：大模型那条路照走，只是把这条的限制说清楚。
   const localUnavailableReason = hasLocalProofreadRules(asrLanguage)
     ? undefined
-    : `本地校对只支持中文（靠常见误听表和中文词库逐段修正），当前转写语言是「${languageLabel(asrLanguage)}」。想用 AI 校对，请到「设置 → 校对配置」填写 API Key`
+    : t('home.editor.localUnavailable', { language: languageLabel(asrLanguage) })
 
   const activeRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(false)
@@ -147,12 +152,12 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
       const result = await api.saveTextFile(`${baseName}.${ext}`, content)
       if (result.canceled) return
       if (result.success) {
-        toast.success(`已导出 ${result.name}`)
+        toast.success(t('home.editor.exported', { name: result.name ?? `${baseName}.${ext}` }))
       } else {
-        toast.error(result.error || '导出失败')
+        toast.error(result.error || t('home.editor.exportFailed'))
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '导出失败')
+      toast.error(err instanceof Error ? err.message : t('home.editor.exportFailed'))
     }
   }
 
@@ -212,14 +217,20 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
       }
     }
 
-    const modeLabel = mode === 'local' ? '本地校对' : 'AI 校对'
+    const modeLabel = mode === 'local' ? t('home.proofread.local') : t('home.proofread.ai')
     setProofreadMode(mode)
     setLoading(true)
 
-    const waitingMessages = ['再等等～', '再等等等～', '再等等等等～', '再等等等等等～', '马上就好～']
+    const waitingMessages: MessageKey[] = [
+      'home.proofread.wait1',
+      'home.proofread.wait2',
+      'home.proofread.wait3',
+      'home.proofread.wait4',
+      'home.proofread.wait5',
+    ]
     let waitingIndex = 0
     const waitingTimer = setInterval(() => {
-      toast.info(waitingMessages[waitingIndex % waitingMessages.length], 1500)
+      toast.info(t(waitingMessages[waitingIndex % waitingMessages.length]), 1500)
       waitingIndex++
     }, 15000)
 
@@ -255,14 +266,14 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
         const issueCount = referenceAnalysis?.issues.length ?? 0
         if (referenceAnalysis?.error) {
           // 字符级差异是本地算出来的，AI 分析失败时照样有效，只把 AI 那部分的失败如实说出
-          toast.error(`${referenceAnalysis.error}（下方差异为逐字比对结果，不含 AI 判断）`)
+          toast.error(t('home.proofread.refPartial', { error: referenceAnalysis.error }))
         } else if (totalChanges === 0 && issueCount === 0) {
-          toast.info('转写内容与参考稿一致，无需校对')
+          toast.info(t('home.proofread.sameAsRef'))
         } else {
           const parts: string[] = []
-          if (totalChanges > 0) parts.push(`${totalChanges} 处差异`)
-          if (issueCount > 0) parts.push(`${issueCount} 处参考稿疑问`)
-          toast.success(`${modeLabel}完成（以参考稿为准），${parts.join('，')}`)
+          if (totalChanges > 0) parts.push(t('home.diff.changes', { count: totalChanges }))
+          if (issueCount > 0) parts.push(t('home.diff.issues', { count: issueCount }))
+          toast.success(t('home.proofread.doneByRef', { mode: modeLabel, detail: parts.join(t('ui.join.comma')) }))
         }
         return
       }
@@ -296,7 +307,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
 
         if (!result.corrected || result.corrected.trim() === fullText) {
           setStatus('idle')
-          toast.info('未发现需要纠正的内容')
+          toast.info(t('home.proofread.nothingFound'))
           return
         }
 
@@ -311,7 +322,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
 
       if (diffs.size === 0) {
         setStatus('idle')
-        toast.info('未发现需要纠正的内容')
+        toast.info(t('home.proofread.nothingFound'))
         return
       }
 
@@ -321,10 +332,10 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
       setStatus('completed')
 
       const totalChanges = Array.from(diffs.values()).reduce((sum, d) => sum + d.totalChanges, 0)
-      toast.success(`${modeLabel}完成，共 ${totalChanges} 处差异`)
+      toast.success(t('home.proofread.doneCount', { mode: modeLabel, count: totalChanges }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : '校对失败')
-      toast.error(`${modeLabel}失败`)
+      setError(err instanceof Error ? err.message : t('home.proofread.failedFallback'))
+      toast.error(t('home.proofread.failed', { mode: modeLabel }))
     } finally {
       clearInterval(waitingTimer)
       setLoading(false)
@@ -347,7 +358,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
     }
 
     if (!hasModel) {
-      toast.info('未配置校对模型，已用本地校对。想要结合上下文的结果，可在「设置 → 校对配置」里填写 API Key', 5000)
+      toast.info(t('home.editor.noModelLocalOnly'), 5000)
       void runProofread('local')
       return
     }
@@ -364,7 +375,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
     if (!api || segments.length === 0) return
 
     if (referenceText) {
-      toast.error('上传失败，已存在参考文件，请先清除后再上传')
+      toast.error(t('home.reference.exists'))
       return
     }
 
@@ -374,11 +385,11 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
 
       const content = await api.readTextFile(filePath)
       if (!content || !content.trim()) {
-        toast.error('参考文件为空或读取失败')
+        toast.error(t('home.reference.emptyFile'))
         return
       }
 
-      const name = filePath.split('/').pop() ?? '参考稿'
+      const name = filePath.split('/').pop() ?? t('home.reference.defaultName')
       setReference(content, name)
 
       const diffs = compareWithReference(segments, content)
@@ -386,19 +397,19 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
 
       const totalChanges = Array.from(diffs.values()).reduce((sum, d) => sum + d.totalChanges, 0)
       if (totalChanges === 0) {
-        toast.info('参考稿已上传，转写内容与参考稿一致')
+        toast.info(t('home.reference.sameText'))
       } else {
-        toast.success(`参考稿已上传，共 ${totalChanges} 处差异，点击「校对」查看详细说明`)
+        toast.success(t('home.reference.uploadedCount', { count: totalChanges }))
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '参考稿上传失败')
-      toast.error('参考稿上传失败')
+      setError(err instanceof Error ? err.message : t('home.reference.uploadFailed'))
+      toast.error(t('home.reference.uploadFailed'))
     }
   }, [segments, setReference, setAllSegmentDiffs, setError])
 
   const handleClearReference = useCallback(() => {
     clearReference()
-    toast.info('已清除参考稿')
+    toast.info(t('home.reference.cleared'))
   }, [clearReference])
 
   const handleAcceptCorrection = useCallback((segmentId: string) => {
@@ -414,19 +425,19 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
 
     if (correctedText) {
       updateSegment(segmentId, correctedText)
-      toast.success('已采纳修正')
+      toast.success(t('home.reference.accepted'))
     }
   }, [segmentDiffs, updateSegment])
 
   if (segments.length === 0) {
     return (
       <div className="transcript-editor__empty">
-        <span className="transcript-editor__empty-text">暂无转写内容</span>
+        <span className="transcript-editor__empty-text">{t('home.editor.empty')}</span>
         {/* 空状态原来只有一句话，「返回首页」在下面的正文分支里——一句人声都没有的素材跑完就卡在这 */}
         {onGoHome && (
-          <button onClick={onGoHome} className="transcript-editor__back-btn" title="返回首页">
+          <button onClick={onGoHome} className="transcript-editor__back-btn" title={t('home.editor.back')}>
             <ArrowLeft size={14} />
-            <span>返回首页</span>
+            <span>{t('home.editor.back')}</span>
           </button>
         )}
       </div>
@@ -438,16 +449,16 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
       <div className="transcript-editor__header">
         <div className="transcript-editor__title-group">
           {onGoHome && (
-            <button onClick={onGoHome} className="transcript-editor__back-btn" title="返回首页">
+            <button onClick={onGoHome} className="transcript-editor__back-btn" title={t('home.editor.back')}>
               <ArrowLeft size={14} />
-              <span>返回首页</span>
+              <span>{t('home.editor.back')}</span>
             </button>
           )}
-          <span className="transcript-editor__title">转写结果</span>
-          <span className="transcript-editor__char-count">共 {totalChars.toLocaleString()} 字</span>
+          <span className="transcript-editor__title">{t('home.editor.title')}</span>
+          <span className="transcript-editor__char-count">{t('home.editor.charCount', { count: totalChars.toLocaleString() })}</span>
           {asrProvider && (
             <span className={`provider-badge provider-badge--${asrProvider}`}>
-              {asrProvider === 'cloud' ? '云端转写' : '本地转写'}
+              {asrProvider === 'cloud' ? t('home.editor.cloudProvider') : t('home.editor.localProvider')}
             </span>
           )}
         </div>
@@ -457,7 +468,7 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
             disabled={!!referenceText}
             className="transcript-editor__ref-btn"
           >
-            <FileText size={14} /> 上传参考
+            <FileText size={14} /> {t('home.editor.uploadRef')}
           </button>
           <button
             onClick={handleProofreadClick}
@@ -466,21 +477,21 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
             // 这一排只有这一颗是实心的主动作；跑起来时标签固定成「校对中…」，
             // 是哪个模式在跑放 title 和完成那句提示里说（「本地校对完成，共 N 处差异」），
             // 免得标签从 2 个字变 6 个字把这排按钮推来推去
-            title={loading ? (proofreadMode === 'local' ? '本地校对进行中…' : 'AI 校对进行中…') : '校对'}
+            title={loading ? (proofreadMode === 'local' ? t('home.editor.localRunning') : t('home.editor.aiRunning')) : t('home.editor.proofread')}
           >
             <Pencil size={14} />
-            {loading ? '校对中…' : '校对'}
+            {loading ? t('home.editor.proofreading') : t('home.editor.proofread')}
           </button>
           <button
             onClick={() => setVoiceTab('voice')}
             disabled={loading}
             className="transcript-editor__voice-btn"
           >
-            <AudioLines size={14} /> 字幕配音
+            <AudioLines size={14} /> {t('home.editor.voice')}
           </button>
-          <Dropdown items={FORMAT_OPTIONS.map((opt) => ({ key: opt.key, label: opt.label, onClick: () => handleExport(opt.key) }))}>
+          <Dropdown items={formatOptions().map((opt) => ({ key: opt.key, label: opt.label, onClick: () => handleExport(opt.key) }))}>
             <button className="transcript-editor__export-btn">
-              <Download size={14} />导出
+              <Download size={14} />{t('home.editor.export')}
             </button>
           </Dropdown>
         </div>
@@ -491,11 +502,11 @@ export function TranscriptEditor({ onGoHome }: { onGoHome?: () => void }) {
       <div className="transcript-editor__axisbar">
         <span className="transcript-editor__axisbar-readout">
           {axis
-            ? `整轴 ${formatSeconds(axis.start)}–${formatSeconds(axis.end)} 秒 · ${segmentCount} 段`
-            : '还没有时间轴'}
+            ? t('home.editor.axisReadout', { start: formatSeconds(axis.start), end: formatSeconds(axis.end), count: segmentCount })
+            : t('home.editor.noAxis')}
         </span>
         {/* 这句提示是这一条里唯一可省的（CSS 让它先被挤掉），所以要短到在最窄的读数下也不断句 */}
-        <span className="transcript-editor__axisbar-hint">双击行首改起止，右键这一行拆·并·删</span>
+        <span className="transcript-editor__axisbar-hint">{t('home.editor.axisHint')}</span>
         <TimelineShift />
       </div>
 

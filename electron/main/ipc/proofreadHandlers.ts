@@ -14,6 +14,8 @@ import {
 } from '../services/localProofread'
 import type { LocalSegmentResult } from '../services/localProofread'
 import type { DifferenceItem } from '../services/ai/types'
+// 相对路径不是笔误：electron 的构建入口没有 `@` 别名，lib 里也没有 DOM（见 ipc/guard.ts 同款注释）
+import { t } from '../../../src/i18n/core'
 import { ipcHandle } from './guard'
 
 export interface LocalProofreadResult {
@@ -37,6 +39,6 @@ export function registerProofreadHandlers() {
     // 释义查词库时读盘失败会让整批解释没跑成；这里不返回空数组（界面按下标取用，
     // 空数组的表现是所有气泡都少一句解释而不说为什么），而是每条都写明原因
     (message, _event, differences) =>
-      differences.map(() => ({ explanation: `解释失败: ${message}` }))
+      differences.map(() => ({ explanation: t('main.ai.ipc.explainFail', { message }) }))
   )
 }

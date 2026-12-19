@@ -12,6 +12,8 @@ import type { ASRModelInfo, ASRProvider, ASRSegment, ASRProgress, ASRStage } fro
 import { toSimplified } from './simplifyChinese'
 import { getLocalEngineAuthHeader } from '../asrServiceManager'
 import { logger } from '../logger'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）
+import { t } from '../../../../src/i18n/core'
 
 const TAG = 'LocalASR'
 
@@ -25,29 +27,27 @@ const PYTHON_ASR_URL = 'http://127.0.0.1:8000'
  *
  * 但「怎么办」不能只有一句：#436 之后这一档可能压根没联网——权重是「按需组件」按指纹表装好的那份。
  * 那两种情况劝人去访问 hf-mirror 是句谎话，会把人引到错的地方查半天，所以按引擎自报的出处分三条说。
+ *
+ * ⚠️ #256 下面三条整话进了字典，但中文值是一字不改搬过去的：`tests/localEngineAuth.test.ts:147-168`
+ * 按「这与网络无关」「这一步不联网」「首次使用需要下载语音模型」「138MB」这些拼好后的子串回读，
+ * 其中两条还断言 `not.toContain('hf-mirror')`——那是「目录里缺文件／目录整份读不出来这两种情况
+ * 不许劝人查网络」这条行为的守卫，中文档下照旧成立。英文那三条值同样**不许**出现 hf-mirror，
+ * 这条约束由同文件里补的英文档用例看着。
  */
 function explainLocalFailure(detail: string, stage: string | null, modelInfo: ASRModelInfo | null): string {
-  if (stage !== 'loading_model') return detail || '本地转写失败'
+  if (stage !== 'loading_model') return detail || t('main.asr.localFail')
   logger.error(TAG, 'Whisper model load failed', { detail })
   const missing = modelInfo?.missingFiles ?? []
   if (missing.length > 0) {
-    return (
-      `本地转写模型的权重文件不完整（缺 ${missing.join('、')}）。` +
-      '这与网络无关：请到「设置 → 关于与更新 → 按需组件」找到这一档点「重新下载」，装完再转写。'
-    )
+    return t('main.asr.weightsIncomplete', { files: missing.join(t('main.asr.fileJoin')) })
   }
   if (modelInfo?.source === 'directory') {
-    return (
-      `本地转写模型读不出来（${modelInfo.tier} 档吃的是「按需组件」装好的那份，这一步不联网）。` +
-      '请到「设置 → 关于与更新 → 按需组件」找到这一档点「重新下载」。'
-    )
+    return t('main.asr.weightsFromComponents', { tier: modelInfo.tier ?? '' })
   }
-  const size = modelInfo?.weightsMb ? `（${modelInfo.tier} 档约 ${modelInfo.weightsMb}MB）` : ''
-  return (
-    `首次使用需要下载语音模型${size}，这一步没有完成。` +
-    '请确认网络可访问 hf-mirror.com（国内直连即可，不需要代理）后重试；' +
-    '模型只需成功下载一次，之后本机离线可用。'
-  )
+  const size = modelInfo?.weightsMb
+    ? t('main.asr.tierSize', { tier: modelInfo.tier ?? '', mb: modelInfo.weightsMb })
+    : ''
+  return t('main.asr.firstDownloadFailed', { size })
 }
 
 export class LocalASRProvider implements ASRProvider {
@@ -111,23 +111,23 @@ export class LocalASRProvider implements ASRProvider {
       signal: options.signal,
     })
 
-    if (this.cancelled) throw new Error('转写已取消')
+    if (this.cancelled) throw new Error(t('main.asr.canceled'))
 
     if (!response.ok) {
       // 401 不能说成「服务挂了」，更不能只把英文原文甩给用户：它的意思是站在端口上的
       // 那个引擎认的不是本次这份凭证——端口上坐着上一代残尸或别的程序，出路是重启引擎
       if (response.status === 401) {
         logger.warn(TAG, 'Engine rejected the bearer token', { status: response.status })
-        throw new Error(
-          '本地转写引擎拒绝了这次请求（访问凭证对不上）。到「设置 → 转写」点「重启本地引擎」，' +
-            '或完全退出 Vv Transcribe 后重新启动',
-        )
+        // 这句的中文值与原来一字不差：tests/localEngineAuth.test.ts:110 按 toContain('重启本地引擎')
+        // 回读，同一条用例 :111 还断言 not.toContain('Missing or invalid')——两句合起来才是
+        // 「401 要说那句有出路的中文，而不是甩引擎原文」这条行为的守卫
+        throw new Error(t('main.asr.tokenRejected'))
       }
       const error = (await response.json().catch(() => null)) as { detail?: string } | null
       throw new Error(error?.detail || `Python ASR service error: ${response.status}`)
     }
 
-    if (!response.body) throw new Error('本地 ASR 服务未返回数据流')
+    if (!response.body) throw new Error(t('main.asr.noStream'))
 
     const segments: ASRSegment[] = []
     let audioDuration = 0
@@ -203,9 +203,9 @@ export class LocalASRProvider implements ASRProvider {
     }
     consume(buffer.trim())
 
-    if (this.cancelled) throw new Error('转写已取消')
+    if (this.cancelled) throw new Error(t('main.asr.canceled'))
     // 没收到 done 就断流说明服务中途挂了，把半截结果当成功返回比报错更糟
-    if (!completed) throw new Error('本地转写服务中断，结果不完整')
+    if (!completed) throw new Error(t('main.asr.streamIncomplete'))
 
     logger.info(TAG, 'Transcription completed', { segments: segments.length })
     options.onProgress?.({ percent: 100 })

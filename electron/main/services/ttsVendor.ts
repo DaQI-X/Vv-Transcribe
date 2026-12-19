@@ -23,6 +23,8 @@ import { randomUUID } from 'node:crypto'
 import { appendApiPath } from './apiPath'
 // 体积走全仓那一把尺（#282）：主进程这条 build 链没装 `@/` 别名，所以走相对路径，与 localTtsEngine 同一写法
 import { formatBytes } from '../../../src/utils/formatBytes'
+// 同上：electron 这条 build 链没有 `@` 别名，且 tsconfig.electron.json 的 lib 无 DOM，只能引 i18n 的 core 那层
+import { t } from '../../../src/i18n/core'
 
 /** 界面上「厂商」那格的取值；`openai` 同时是「留空/不认识」的落点 */
 export type TtsVendorId = 'openai' | 'minimax' | 'dashscope' | 'volc'
@@ -40,12 +42,23 @@ export function normalizeTtsVendor(raw: unknown): TtsVendorId {
   return VENDOR_IDS.includes(value) ? (value as TtsVendorId) : 'openai'
 }
 
-/** 界面上说「这一套是哪家」时用的名字（错误原因里也要它，`dashscope` 这种 id 用户不认） */
+/** 界面上说「这一套是哪家」时用的名字（错误原因里也要它，`dashscope` 这种 id 用户不认）
+ *
+ * 取值器而非常量：模块级直接 `t(...)` 会把语言冻在 import 那一刻，#256 要的是每次念出来时现算
+ * （与 `src/utils/profileSpec.ts` 里那张镜像表同一种写法，也同用一批键，改一家两处一起对得上）。
+ * `MiniMax` 是厂牌本名，两种语言都念这一个词，所以留字面量。
+ */
 export const TTS_VENDOR_NAMES: Record<TtsVendorId, string> = {
-  openai: 'OpenAI 兼容接口',
+  get openai() {
+    return t('profile.vendor.openai')
+  },
   minimax: 'MiniMax',
-  dashscope: '阿里云百炼（CosyVoice）',
-  volc: '豆包（火山引擎）',
+  get dashscope() {
+    return t('profile.vendor.dashscope')
+  },
+  get volc() {
+    return t('profile.vendor.volc')
+  },
 }
 
 /**
@@ -293,12 +306,9 @@ async function textOf(response: Response): Promise<string> {
  */
 function statusHint(vendor: TtsVendorId, status: number): string {
   const name = TTS_VENDOR_NAMES[vendor]
-  if (status === 401) return `，${name} 的 Key 不对、已过期，或没有调用该模型的权限`
+  if (status === 401) return t('main.tts.hint401', { name })
   if (status === 404)
-    return vendor === 'openai'
-      ? '，这个服务商可能没有 OpenAI 标准的音频接口，或 API Base 少/多层路径'
-      : `，${name} 的接口路径由应用接上——地址填到域名根为止就行；照对方文档粘完整端点也认，` +
-        '那种情况下打的就是上面这一条'
+    return vendor === 'openai' ? t('main.tts.hint404Openai') : t('main.tts.hint404Vendor', { name })
   return ''
 }
 
@@ -323,10 +333,9 @@ export async function readSpeechAudio(
   if (!response.ok) {
     const detail = errorSnippet(await textOf(response))
     vendorError(
-      `配音接口返回 ${response.status}（POST ${request.url}）${statusHint(
-        vendor,
-        response.status
-      )}${detail ? `：${detail}` : ''}`
+      t('main.tts.speechHttp', { status: response.status, url: request.url }) +
+        statusHint(vendor, response.status) +
+        (detail ? t('main.tts.detailSep', { detail }) : '')
     )
   }
 
@@ -336,7 +345,9 @@ export async function readSpeechAudio(
     const contentType = response.headers.get('content-type') || ''
     if (contentType.includes('json')) {
       const detail = errorSnippet(await textOf(response))
-      vendorError(`配音接口没返回音频，返回的是 JSON（POST ${request.url}）：${detail || '空 body'}`)
+      vendorError(
+        t('main.tts.speechJsonBody', { url: request.url, detail: detail || t('main.tts.emptyBody') })
+      )
     }
     return { bytes: Buffer.from(await response.arrayBuffer()) }
   }
@@ -344,23 +355,26 @@ export async function readSpeechAudio(
   if (vendor === 'minimax') {
     const raw = await textOf(response)
     const json = parseJsonBody(raw)
-    if (!json) vendorError(notJsonMessage(name, request.url, raw))
+    if (!json) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatAudio')))
     const baseResp = asObject(json.base_resp)
     const statusCode = Number(baseResp.status_code ?? 0)
     // 这一家的错误可能带着 HTTP 200 回来：状态码那一步已经过去了，这里不看就等于把失败读成成功
     if (statusCode !== 0) {
       const message = String(baseResp.status_msg ?? '').trim()
       vendorError(
-        `${name} 回了错误码 ${String(statusCode)}${message ? `：${message}` : '（没有附带说明）'}。` +
-          '模型名与音色 id 都以对方文档为准，改完可以先用「测试连接」验一次'
+        t('main.tts.minimaxCode', {
+          name,
+          code: String(statusCode),
+          detail: message ? t('main.tts.detailSep', { detail: message }) : t('main.tts.noDetail'),
+        })
       )
     }
     const data = asObject(json.data)
     const audio = typeof data.audio === 'string' ? data.audio : ''
-    if (!audio) vendorError(`${name} 回了成功但音频是空的（模型名或音色 id 很可能不被这家支持）`)
+    if (!audio) vendorError(t('main.tts.minimaxEmptyAudio', { name }))
     // 音频是十六进制字符串，不是 base64；按 base64 解会得到一坨长度对得上的垃圾
     const bytes = Buffer.from(audio, 'hex')
-    if (bytes.length === 0) vendorError(`${name} 回的音频解不出一个字节（返回的不是十六进制）`)
+    if (bytes.length === 0) vendorError(t('main.tts.minimaxNoHexBytes', { name }))
     return { bytes }
   }
 
@@ -379,8 +393,7 @@ export async function readSpeechAudio(
       const frame = parseJsonBody(trimmed)
       if (!frame) {
         vendorError(
-          `${name} 的回包按行拆不出 JSON（POST ${request.url}）：${errorSnippet(trimmed)}。` +
-            '这一家的正常回包是一行一帧，出现这一句多半是地址指到了非接口的那一层'
+          t('main.tts.volcLineUnparsable', { name, url: request.url, snippet: errorSnippet(trimmed) })
         )
       }
       sawFrame = true
@@ -394,21 +407,19 @@ export async function readSpeechAudio(
       const chunk = typeof frame.data === 'string' ? frame.data : ''
       if (chunk) audio.push(Buffer.from(chunk, 'base64'))
     }
-    if (!sawFrame) vendorError(notJsonMessage(name, request.url, raw))
+    if (!sawFrame) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatAudio')))
     const bytes = Buffer.concat(audio)
     if (bytes.length === 0) {
-      vendorError(
-        `${name} 回了成功但一个音频字节都没给。这一家对「音色与资源编号不匹配」也会走到这一步——` +
-          '先看配音页的音色那一格，再看设置里的资源编号是不是同一版服务'
-      )
+      vendorError(t('main.tts.volcZeroBytes', { name }))
     }
+    // 这句只进 app.log（计费口径对界面没用，见 ttsService 那句 debug），按 R2 留中文不动字典
     return { bytes, note: words > 0 ? `回执 text_words=${words}` : undefined }
   }
 
   // dashscope：非流式回的是一个签名地址，音频要再去取一次
   const raw = await textOf(response)
   const json = parseJsonBody(raw)
-  if (!json) vendorError(notJsonMessage(name, request.url, raw))
+  if (!json) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatAudio')))
   const output = asObject(json.output)
   const audio = asObject(output.audio)
   const inline = typeof audio.data === 'string' ? audio.data : ''
@@ -418,8 +429,11 @@ export async function readSpeechAudio(
     const code = String(json.code ?? '').trim()
     const message = String(json.message ?? '').trim()
     vendorError(
-      `${name} 回了 200 但没给音频地址${code ? `（${code}）` : ''}${message ? `：${message}` : ''}` +
-        '。模型名与音色 id 都以对方文档为准'
+      t('main.tts.dashscopeNoUrl', {
+        name,
+        code: code ? t('main.tts.parenNote', { value: code }) : '',
+        detail: message ? t('main.tts.detailSep', { detail: message }) : '',
+      })
     )
   }
   let audioResponse: Response
@@ -429,21 +443,17 @@ export async function readSpeechAudio(
     // 用户点了取消或整批超时：原样抛回去，别在这里改写成「取音频失败」，
     // 那会让界面把一次正常取消报成网关故障
     if (err instanceof Error && err.name === 'AbortError') throw err
-    vendorError(
-      `${name} 给了音频地址，但取它这一步没成功：${err instanceof Error ? err.message : String(err)}`
-    )
+    vendorError(t('main.tts.dashscopeFetchFail', { name, reason: err instanceof Error ? err.message : String(err) }))
   }
   if (!audioResponse.ok) {
-    vendorError(
-      `${name} 给的音频地址取回来是 ${audioResponse.status}（这个地址只在 24 小时内有效，` +
-        '刚拿到就失败通常是那一家网关的问题，可以重试一次）'
-    )
+    vendorError(t('main.tts.dashscopeUrlStatus', { name, status: audioResponse.status }))
   }
   const bytes = Buffer.from(await audioResponse.arrayBuffer())
   const usage = asObject(json.usage)
   const characters = Number(usage.characters ?? 0)
   return {
     bytes,
+    // 这句只进 app.log（ttsService 拿它记厂商的计费口径，界面上不说），按 R2 留中文不动字典
     note: characters > 0 ? `按 ${characters} 字计费` : undefined,
   }
 }
@@ -456,27 +466,27 @@ export async function readSpeechAudio(
  * 「InvalidModel」全塞进同一个码，用户看到的消息只有一个字「model」时并不知道该动哪一格。
  */
 function volcFrameError(code: number, message: string): string {
-  const detail = message ? `：${message}` : '（没有附带说明）'
+  const name = TTS_VENDOR_NAMES.volc
+  const detail = message ? t('main.tts.detailSep', { detail: message }) : t('main.tts.noDetail')
   // 这一句同时提到音色和资源编号，而它俩在我们界面上是两格，不点出来人只会来回改
   if (/resource\s+id/i.test(message)) {
-    return (
-      `豆包（火山引擎）回了错误码 ${code}${detail}。` +
-      '这一句说的是「这个资源编号下没有这个音色」：资源编号在设置的这一套配音方案里，音色在配音页那一格，' +
-      '两边得是同一版服务（系统音色配 seed-tts-2.0，复刻音色配 seed-icl-2.0）'
-    )
+    return t('main.tts.volcResourceMismatch', { name, code, detail })
   }
   const hint: Record<number, string> = {
-    45000000: '请求体没被对方解开；超并发、体积过大、音色没授权也走这一码',
-    45000001:
-      '模型名、音色或资源编号里有一项它不认。「配音模型」那一格只对复刻音色有用，' +
-      '用系统音色时留空即可',
-    45002000: '音色那一格是空的，或这一家没有这个音色——去配音页的「音色」重填一个',
-    45002001: '这一段文本里没有可念的字',
-    40402003: '这一段的文本超过了它单次收的长度',
-    55000000: '这一家的服务端报错，稍后重试一次即可',
+    45000000: t('main.tts.volcHint45000000'),
+    45000001: t('main.tts.volcHint45000001'),
+    45002000: t('main.tts.volcHint45002000'),
+    45002001: t('main.tts.volcHint45002001'),
+    40402003: t('main.tts.volcHint40402003'),
+    55000000: t('main.tts.volcHint55000000'),
   }
   const fieldHint = hint[code]
-  return `豆包（火山引擎）回了错误码 ${code}${detail}${fieldHint ? `。${fieldHint}` : ''}`
+  return t('main.tts.volcCode', {
+    name,
+    code,
+    detail,
+    hint: fieldHint ? t('main.tts.periodSep', { value: fieldHint }) : '',
+  })
 }
 
 /**
@@ -498,12 +508,18 @@ function parseJsonBody(raw: string): Record<string, unknown> | null {
  * 除 OpenAI 兼容那三家 JSON 接口共用的「回的不是 JSON」那一句。
  * 200 但内容读不出一个 JSON 对象，多半是网关回了一份 HTML 报错页，或地址指到了非接口的主页——
  * 地址是这一句里唯一能改的东西，所以必须点名打了哪一条。
+ *
+ * `what` 是「没读出什么」那一小段：原先三处调用点在整句上 `.replace('没读出音频', ...)`，
+ * 那是把中文字面当契约（#256 的 R3），翻成英文后替换就悄悄不成立了。改成参数、由调用点给译文，
+ * 中文拼出来的仍是原来那一句。
  */
-function notJsonMessage(name: string, url: string, raw: string): string {
-  return (
-    `${name} 回的不是 JSON，没读出音频（POST ${url}）：${errorSnippet(raw) || '空 body'}。` +
-    'API Base URL 那格填错了层级时会出现这一句'
-  )
+function notJsonMessage(name: string, url: string, raw: string, what: string): string {
+  return t('main.tts.notJson', {
+    name,
+    what,
+    url,
+    snippet: errorSnippet(raw) || t('main.tts.emptyBody'),
+  })
 }
 
 function asObject(value: unknown): Record<string, unknown> {
@@ -556,7 +572,7 @@ export function buildVoiceListRequest(
   input: { apiBase: string; apiKey: string }
 ): TtsVendorRequest {
   const path = VENDOR_VOICE_LIST_PATH[vendor]
-  if (!path) vendorError(`${TTS_VENDOR_NAMES[vendor]} 没有「列出音色」这一条接口，音色只能手输`)
+  if (!path) vendorError(t('main.tts.voiceListNoPath', { name: TTS_VENDOR_NAMES[vendor] }))
   // voice_type=all 一次把系统音色、复刻音色、生成音色都拿回来：界面要的是「这一把 Key 能用的全部」，
   // 分三次问既慢又会在中途失败时给出半张表（半张表比空表更难认出错）
   return {
@@ -585,21 +601,28 @@ export async function readVoiceList(
   if (!response.ok) {
     const raw = await textOf(response)
     vendorError(
-      `${name} 取音色名单失败：HTTP ${String(response.status)}（POST ${request.url}）${
-        raw ? `：${errorSnippet(raw)}` : ''
-      }`
+      t('main.tts.voiceListHttp', {
+        name,
+        status: String(response.status),
+        url: request.url,
+        detail: raw ? t('main.tts.detailSep', { detail: errorSnippet(raw) }) : '',
+      })
     )
   }
   const raw = await textOf(response)
   const json = parseJsonBody(raw)
-  if (!json) vendorError(notJsonMessage(name, request.url, raw).replace('没读出音频', '没读出音色名单'))
+  if (!json) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatVoiceList')))
 
   const baseResp = asObject(json.base_resp)
   const statusCode = Number(baseResp.status_code ?? 0)
   if (statusCode !== 0) {
     const message = String(baseResp.status_msg ?? '').trim()
     vendorError(
-      `${name} 取音色名单回了错误码 ${String(statusCode)}${message ? `：${message}` : '（没有附带说明）'}`
+      t('main.tts.voiceListCode', {
+        name,
+        code: String(statusCode),
+        detail: message ? t('main.tts.detailSep', { detail: message }) : t('main.tts.noDetail'),
+      })
     )
   }
 
@@ -678,11 +701,17 @@ export const VENDOR_VOICE_CLONE: Partial<Record<TtsVendorId, VendorCloneSpec>> =
     formats: ['mp3', 'm4a', 'wav'],
     maxBytes: 20 * MIB,
     sizeLimit: '20MB',
-    audioRule: 'mp3 / m4a / wav，10 秒–5 分钟，≤20MB，一段连续清楚的朗读（无背景音乐、噪声或别人的声音）',
+    // 取值器不是写法上的花样：模块级 `t(...)` 会把语言冻在 import 那一刻（见 TTS_VENDOR_NAMES 同款注释）
+    get audioRule() {
+      return t('profile.clone.minimax.audioRule')
+    },
     nameKind: 'voiceId',
-    nameLabel: '新音色 ID',
-    nameRule:
-      '8–256 个字符，字母开头、字母或数字结尾，只用字母/数字/-/_，且不能与已有音色重名',
+    get nameLabel() {
+      return t('profile.clone.nameLabelId')
+    },
+    get nameRule() {
+      return t('profile.clone.minimax.nameRule')
+    },
     namePattern: /^[A-Za-z][A-Za-z0-9_-]{6,254}[A-Za-z0-9]$/,
     needsTargetModel: false,
   },
@@ -694,11 +723,16 @@ export const VENDOR_VOICE_CLONE: Partial<Record<TtsVendorId, VendorCloneSpec>> =
     // 编码要涨三分之一，所以按原文件 7.5MB 拦——拦在编码前才拦得住，编码后再发现超了已经白传一趟
     maxBytes: 7.5 * MIB,
     sizeLimit: '7.5MB',
-    audioRule:
-      'wav / mp3 / m4a，10–20 秒（最长 60 秒），采样率 ≥16kHz，原文件 ≤7.5MB（对方那 10MB 限的是编码后）',
+    get audioRule() {
+      return t('profile.clone.dashscope.audioRule')
+    },
     nameKind: 'prefix',
-    nameLabel: '新音色名前缀',
-    nameRule: '只用数字和字母、不超过 10 个字符；建好的完整音色名由对方拼（模型-前缀-唯一标识）',
+    get nameLabel() {
+      return t('profile.clone.nameLabelPrefix')
+    },
+    get nameRule() {
+      return t('profile.clone.dashscope.nameRule')
+    },
     namePattern: /^[A-Za-z0-9]{1,10}$/,
     needsTargetModel: true,
   },
@@ -711,7 +745,7 @@ export function ttsVendorClonesVoices(vendor: TtsVendorId): boolean {
 
 export function ttsVendorCloneSpec(vendor: TtsVendorId): VendorCloneSpec {
   const spec = VENDOR_VOICE_CLONE[vendor]
-  if (!spec) vendorError(`${TTS_VENDOR_NAMES[vendor]} 不支持在应用里复刻音色`)
+  if (!spec) vendorError(t('main.tts.cloneUnsupported', { vendor: TTS_VENDOR_NAMES[vendor] }))
   return spec
 }
 
@@ -767,19 +801,22 @@ export function voiceCloneProblem(
 ): string | null {
   const spec = ttsVendorCloneSpec(vendor)
   const name = input.name.trim()
-  if (!name) return `先把「${spec.nameLabel}」那一格填上`
+  if (!name) return t('main.tts.cloneNameEmpty', { label: spec.nameLabel })
   if (spec.namePattern && !spec.namePattern.test(name)) {
-    return `「${spec.nameLabel}」不合这一家的规矩：${spec.nameRule}（现在填的是 ${name}）`
+    return t('main.tts.cloneNameBad', { label: spec.nameLabel, rule: spec.nameRule, name })
   }
   const ext = extOf(input.fileName)
   if (!spec.formats.includes(ext)) {
-    return `这一家复刻只收 ${spec.formats.join(' / ')}，你选的是 ${ext ? `.${ext}` : '一个认不出后缀的文件'}`
+    return t('main.tts.cloneFormat', {
+      formats: spec.formats.join(' / '),
+      picked: ext ? `.${ext}` : t('main.tts.unknownExtFile'),
+    })
   }
-  if (input.bytes === 0) return '这个音频文件是空的（0 字节），换一个'
+  if (input.bytes === 0) return t('main.tts.cloneZeroBytes')
   if (input.bytes > spec.maxBytes) {
     // 量出来的那一半走全仓那把尺（与访达、与「按需组件」列表同一个数），上限那一半念厂商文档的原话。
     // 两边刻意不同源：拿 SI 的尺去念一个按二进制定的上限，会得到「21.0MB 超过 21.0MB」这种自己打自己的句子
-    return `这段音频 ${formatBytes(input.bytes)}，超过这一家复刻收的 ${spec.sizeLimit}，换一段短一点或先压一压`
+    return t('main.tts.cloneTooBig', { size: formatBytes(input.bytes), limit: spec.sizeLimit })
   }
   return null
 }
@@ -803,7 +840,7 @@ export function buildVoiceCloneUploadRequest(
   input: { apiBase: string; apiKey: string; fileName: string; bytes: Buffer }
 ): TtsVendorUploadRequest {
   const spec = ttsVendorCloneSpec(vendor)
-  if (!spec.uploadPath) vendorError(`${TTS_VENDOR_NAMES[vendor]} 的复刻不用先上传音频`)
+  if (!spec.uploadPath) vendorError(t('main.tts.cloneNoUpload', { name: TTS_VENDOR_NAMES[vendor] }))
   const form = new FormData()
   // purpose 决定这一家把文件当什么用：写成别的值 file_id 照样拿得到，
   // 但下一步 voice_clone 会回「这个 file_id 不是复刻用的」，用户看不出问题出在上一步
@@ -845,7 +882,7 @@ export function buildVoiceCloneRequest(
   const url = appendApiPath(input.apiBase, spec.clonePath)
 
   if (spec.uploadPath) {
-    if (!input.fileId) vendorError(`${TTS_VENDOR_NAMES[vendor]} 的复刻要先上传音频换 file_id，这一步没做`)
+    if (!input.fileId) vendorError(t('main.tts.cloneNoFileId', { name: TTS_VENDOR_NAMES[vendor] }))
     // 文档里 file_id 是 int64：上传回来是纯数字时就按数字发，别把 "123" 这种字符串塞进请求体。
     // 但它不能走 `Number()`：原厂给的是 18 位时间戳样的 id，超过 2^53 就被 IEEE754 收掉尾数
     // （202611071234567890 发出去成 …900，那是一个不存在的文件号，对方只会回「文件找不到」）。
@@ -859,13 +896,10 @@ export function buildVoiceCloneRequest(
   }
 
   if (!input.bytes || !input.fileName) {
-    vendorError(`${TTS_VENDOR_NAMES[vendor]} 的复刻要把音频本身递过去，这一步没拿到文件`)
+    vendorError(t('main.tts.cloneNoAudio', { name: TTS_VENDOR_NAMES[vendor] }))
   }
   if (spec.needsTargetModel && !input.model.trim()) {
-    vendorError(
-      `${TTS_VENDOR_NAMES[vendor]} 复刻要求「配音模型」与之后合成用的是同一个，` +
-      '而这一套方案的模型那格是空的：先去设置里把配音模型填上'
-    )
+    vendorError(t('main.tts.cloneNoTargetModel', { name: TTS_VENDOR_NAMES[vendor] }))
   }
   const mime = CLONE_AUDIO_MIME[extOf(input.fileName)] ?? 'application/octet-stream'
   return {
@@ -895,25 +929,32 @@ export async function readVoiceCloneUpload(
   if (!response.ok) {
     const raw = await textOf(response)
     vendorError(
-      `${name} 上传复刻音频失败：HTTP ${String(response.status)}（POST ${request.url}）${
-        raw ? `：${errorSnippet(raw)}` : ''
-      }${statusHint(vendor, response.status)}`
+      t('main.tts.uploadHttp', {
+        name,
+        status: String(response.status),
+        url: request.url,
+        detail: raw ? t('main.tts.detailSep', { detail: errorSnippet(raw) }) : '',
+      }) + statusHint(vendor, response.status)
     )
   }
   const raw = await textOf(response)
   const json = parseJsonBody(raw)
-  if (!json) vendorError(notJsonMessage(name, request.url, raw).replace('没读出音频', '没读出上传回执'))
+  if (!json) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatUpload')))
 
   const baseResp = asObject(json.base_resp)
   const statusCode = Number(baseResp.status_code ?? 0)
   if (statusCode !== 0) {
     const message = String(baseResp.status_msg ?? '').trim()
     vendorError(
-      `${name} 上传复刻音频回了错误码 ${String(statusCode)}${message ? `：${message}` : '（没有附带说明）'}`
+      t('main.tts.uploadCode', {
+        name,
+        code: String(statusCode),
+        detail: message ? t('main.tts.detailSep', { detail: message }) : t('main.tts.noDetail'),
+      })
     )
   }
   const fileId = String(asObject(json.file).file_id ?? '').trim()
-  if (!fileId) vendorError(`${name} 上传成功了但没给 file_id，下一步复刻拿不到这段音频`)
+  if (!fileId) vendorError(t('main.tts.uploadNoFileId', { name }))
   return fileId
 }
 
@@ -934,14 +975,17 @@ export async function readVoiceCloneResult(
   if (!response.ok) {
     const raw = await textOf(response)
     vendorError(
-      `${name} 复刻音色失败：HTTP ${String(response.status)}（POST ${request.url}）${
-        raw ? `：${errorSnippet(raw)}` : ''
-      }${statusHint(vendor, response.status)}`
+      t('main.tts.cloneHttp', {
+        name,
+        status: String(response.status),
+        url: request.url,
+        detail: raw ? t('main.tts.detailSep', { detail: errorSnippet(raw) }) : '',
+      }) + statusHint(vendor, response.status)
     )
   }
   const raw = await textOf(response)
   const json = parseJsonBody(raw)
-  if (!json) vendorError(notJsonMessage(name, request.url, raw).replace('没读出音频', '没读出复刻回执'))
+  if (!json) vendorError(notJsonMessage(name, request.url, raw, t('main.tts.whatClone')))
 
   if (ttsVendorCloneSpec(vendor).uploadPath) {
     const baseResp = asObject(json.base_resp)
@@ -951,8 +995,11 @@ export async function readVoiceCloneResult(
       // 这一家把「voice_id 与已有的重复」「音频不合规矩」「账号没实名」都塞在错误码里，
       // 对方原话是唯一能分清的东西，所以它必须在前，我们只补一句「多半是哪一格」
       vendorError(
-        `${name} 复刻音色回了错误码 ${String(statusCode)}${message ? `：${message}` : '（没有附带说明）'}。` +
-          '音色 id 与已有的重复、或那段音频不合这一家的规矩时都会走到这一步'
+        t('main.tts.cloneCode', {
+          name,
+          code: String(statusCode),
+          detail: message ? t('main.tts.detailSep', { detail: message }) : t('main.tts.noDetail'),
+        })
       )
     }
     return requestedName.trim()
@@ -961,13 +1008,21 @@ export async function readVoiceCloneResult(
   const code = String(json.code ?? '').trim()
   const message = String(json.message ?? '').trim()
   if (code) {
-    vendorError(`${name} 复刻音色失败（${code}）${message ? `：${message}` : ''}`)
+    vendorError(
+      t('main.tts.cloneFailCode', {
+        name,
+        code,
+        detail: message ? t('main.tts.detailSep', { detail: message }) : '',
+      })
+    )
   }
   const voiceId = String(asObject(json.output).voice_id ?? '').trim()
   if (!voiceId) {
     vendorError(
-      `${name} 回了成功但没给 voice_id${message ? `：${message}` : ''}。` +
-        '这一家的音色名是它自己拼的，读不到就等于没复刻成，别拿前缀当音色用'
+      t('main.tts.cloneNoVoiceId', {
+        name,
+        detail: message ? t('main.tts.detailSep', { detail: message }) : '',
+      })
     )
   }
   return voiceId

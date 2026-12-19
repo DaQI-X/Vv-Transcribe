@@ -25,6 +25,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getLocalEngineAuthHeader } from '../electron/main/services/asrServiceManager'
+import { resolveMessage } from '../src/i18n/core'
 import { ASR_MODEL_SOURCES } from '../electron/main/services/asrModelUpstream'
 import { LocalASRProvider } from '../electron/main/services/asr/localASR'
 
@@ -167,6 +168,23 @@ describe('模型加载失败按引擎自报的出处分说（#436）', () => {
       expect(message).toContain('138MB')
       expect(message).toContain('hf-mirror.com')
     }
+  })
+
+  it('英文那三条也按「提不提网络」分叉：约束住在值里，就得两种语言各钉一次', () => {
+    // 上面那两条中文用例挡的是「目录缺文件／整份读不出来却把人支去查 hf-mirror」。
+    // 这句约束翻成英文时同样能写错，而中文档的用例看不见英文那份值，所以这里按语言直接取值再判一次。
+    // 不重跑 fetch 桩：分哪一支由上面几条钉，这里只管那三条英文值本身。
+    const missing = resolveMessage('main.asr.weightsIncomplete', 'en')
+    const unreadable = resolveMessage('main.asr.weightsFromComponents', 'en')
+    const download = resolveMessage('main.asr.firstDownloadFailed', 'en')
+    expect(missing).not.toContain('hf-mirror')
+    expect(unreadable).not.toContain('hf-mirror')
+    expect(download).toContain('hf-mirror.com')
+    expect(missing).toContain('Re-download')
+    // 占位符没对齐（英文漏了 {files}）时那条值会原样露出花括号，界面上就是半个空
+    expect(missing).toContain('{files}')
+    expect(unreadable).toContain('{tier}')
+    expect(download).toContain('{size}')
   })
 
   it('挂在转写阶段就不套下载那段话，原话透出去', async () => {

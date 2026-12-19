@@ -20,13 +20,11 @@
 import { create } from 'zustand'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { toast } from '@/components/ui/Toast'
+import { t } from '@/i18n'
 import { CAPABILITY_NOUN, profileRowTitle } from '@/utils/profileSpec'
 import type { ProfileCapability, ProfileView, ProfilesView } from '@/types/settingsProfile'
 
 const CAPABILITIES: readonly ProfileCapability[] = ['asr', 'ai', 'tts']
-
-/** error 为 null 却没有列表＝IPC 传输本身挂了，这次到底改没改成都不知道，不许报成功 */
-const UNCERTAIN = '这次切换没能确认。重开这一页，再看用的是哪一套'
 
 export interface ProfileSlice {
   /** null＝这次没读出来 */
@@ -86,7 +84,7 @@ export const useProfileStore = create<ProfileStoreState>((set, get) => ({
     // 列表是进这一页时缓存的那份，别处（设置窗口）刚删掉这条时它还在：
     // 拿一个已经不存在的 id 去发「设为当前使用」，主进程会照实报错，界面就不自己编一句
     if (!target) {
-      toast.error('这条方案已经不在列表里了，重开这一页再看一次', 9000)
+      toast.error(t('profile.switch.gone'), 9000)
       return false
     }
     const api = getElectronAPI()
@@ -99,7 +97,8 @@ export const useProfileStore = create<ProfileStoreState>((set, get) => ({
         return false
       }
       if (!result?.profiles) {
-        toast.error(UNCERTAIN, 9000)
+        // error 为 null 却没有列表＝IPC 传输本身挂了，这次到底改没改成都不知道，不许报成功
+        toast.error(t('profile.switch.unconfirmed'), 9000)
         return false
       }
       get().applyView(result.profiles)
@@ -108,13 +107,13 @@ export const useProfileStore = create<ProfileStoreState>((set, get) => ({
       // 方案名建那条时按当时的模型落定、之后不跟着改，照 `name` 说就成了「已切到 whisper-large-v3」
       // 而设置那一行写着刚改的模型名——同一个动作在两个地方报两个名字
       toast.success(
-        `已把「${profileRowTitle(capability, target)}」设为当前使用的${noun}配置，下一次${noun}就按这套干活`,
+        t('profile.switch.done', { name: profileRowTitle(capability, target), noun }),
         6000
       )
       return true
     } catch {
       // 正常走不到（IPC 都收在 guard 里）；真走到就是通道本身炸了，也要说得出「没改成」
-      toast.error(UNCERTAIN, 9000)
+      toast.error(t('profile.switch.unconfirmed'), 9000)
       return false
     } finally {
       set({ switching: { ...get().switching, [capability]: false } })

@@ -9,10 +9,12 @@ import { useState } from 'react'
 import { X, Volume2, Loader2, Ban } from 'lucide-react'
 import { toast } from '@/components/ui/Toast'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
+import { useI18n } from '@/i18n'
 import { useTranscriptionStore, type TranscriptionModelInfo } from '@/stores/useTranscriptionStore'
 import { formatBytes } from '@/utils/formatBytes'
 
 function UploadingView({ fileName, fileSize }: { fileName: string | null; fileSize: number | null }) {
+  const { t } = useI18n()
   const sizeText = fileSize ? formatBytes(fileSize) : ''
 
   return (
@@ -22,12 +24,12 @@ function UploadingView({ fileName, fileSize }: { fileName: string | null; fileSi
           <Loader2 className="uploading-spinner__icon animate-spin" size={32} />
         </div>
 
-        <div className="uploading-title">正在上传文件</div>
-        <div className="uploading-desc">正在读取音频数据，准备转写环境...</div>
+        <div className="uploading-title">{t('home.status.uploading')}</div>
+        <div className="uploading-desc">{t('home.status.uploadingDesc')}</div>
 
         <div className="uploading-file-info">
           <Volume2 className="uploading-file-info__icon" size={14} />
-          <span className="uploading-file-info__name">{fileName || '未命名文件'}</span>
+          <span className="uploading-file-info__name">{fileName || t('home.status.unnamedFile')}</span>
           {sizeText && <span className="uploading-file-info__size">{sizeText}</span>}
         </div>
       </div>
@@ -43,6 +45,7 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
   onCancel: () => void
   cancelling: boolean
 }) {
+  const { t } = useI18n()
   const loadingModel = stage === 'loading_model'
   const downloading = stage === 'downloading_model'
   /**
@@ -52,15 +55,18 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
    * 而重传只是重新排一次队。
    */
   const waitingOrder = stage === 'waiting_order'
-  // 体积由引擎随状态事件报来（各档位权重差 3 倍多），写死一个数会对另一档撒谎
-  const weightsNote = model?.weightsMb ? `（${model.tier} 档约 ${model.weightsMb}MB）` : ''
+  // 体积由引擎随状态事件报来（各档位权重差 3 倍多），写死一个数会对另一档撒谎。
+  // `MB` 这个单位留在调用点拼：字典只收 `{size}`，口径见 tests/formatBytes.test.ts 那份持有者名单
+  const weightsNote = model?.weightsMb ? t('home.boot.weightsNote', { tier: model.tier, size: `${model.weightsMb}MB` }) : ''
   /**
    * 取件那一段的字节由宿主自己量（#435），所以这里能报「已取多少 / 共多少」——引擎自己下载时
    * 给不出这个数，它只报档位。`total` 在首个响应头之前是 0，那时只报已取，别写成「/ 0B」。
    */
   const download = model?.download
   const takenNote = download
-    ? `（已取 ${formatBytes(download.done)}${download.total > 0 ? ` / ${formatBytes(download.total)}` : ''}）`
+    ? download.total > 0
+      ? t('home.boot.takenOf', { taken: formatBytes(download.done), total: formatBytes(download.total) })
+      : t('home.boot.takenOnly', { taken: formatBytes(download.done) })
     : ''
   /**
    * 这一档的权重可能出自「按需组件」装好的那份（`source === 'directory'`，#436）——那时
@@ -68,8 +74,8 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
    */
   const fromComponents = model?.source === 'directory'
   const loadingNote = fromComponents
-    ? `${model?.tier} 档吃的是本机已装好的那份权重，这一步不联网，只是把模型读进内存`
-    : `首次使用需下载模型${weightsNote}，完成后不再需要`
+    ? t('home.boot.loadingLocal', { tier: model?.tier ?? '' })
+    : t('home.boot.modelHint', { note: weightsNote })
 
   return (
     <div className="status-container">
@@ -77,7 +83,7 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
         <div className="processing-header">
           <div className="processing-badge">
             <span className="processing-badge__dot" />
-            <span className="processing-badge__text">AI 转写中</span>
+            <span className="processing-badge__text">{t('home.status.badge')}</span>
           </div>
         </div>
 
@@ -111,21 +117,21 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
         <div className="processing-text">
           <span className="processing-text__title">
             {downloading
-              ? '正在下载模型权重'
+              ? t('home.status.downloadModel')
               : waitingOrder
-                ? '已提交，等对方出结果'
+                ? t('home.status.waitingOrder')
                 : loadingModel
-                  ? '正在加载语音模型'
-                  : 'ASR 识别转写处理中'}
+                  ? t('home.status.loadingModel')
+                  : t('home.status.asrRunning')}
           </span>
           <span className="processing-text__desc">
             {downloading
-              ? `首次转写这档模型要先取回权重${takenNote}，由应用自己下，慢也能取消。模型只需成功下载一次，之后本机离线可用`
+              ? t('home.boot.downloadDesc', { note: takenNote })
               : waitingOrder
-                ? '音频已经交给服务商，正在排队转写。这一段对方不报真实进度，条子会停在 20% 不动——不是卡住了，长音频等上几分钟到几十分钟都算正常。取消只是不再等这一单，重传要重新排一次队'
+                ? t('home.boot.waitingDesc')
                 : loadingModel
                   ? loadingNote
-                  : 'AI 正在分析音频内容，自动识别语音并生成文字'}
+                  : t('home.status.asrDesc')}
           </span>
         </div>
 
@@ -143,20 +149,22 @@ function ProcessingView({ fileName, progress, stage, model, onCancel, cancelling
 
         <button className="processing-cancel-btn" onClick={onCancel} disabled={cancelling}>
           <Ban size={14} />
-          {cancelling ? '取消中...' : '取消转写'}
+          {cancelling ? t('home.action.canceling') : t('home.status.cancelTranscribe')}
         </button>
       </div>
     </div>
   )
 }
 
-function FailureView({ title, message, fileName, onRetry, buttonLabel = '重新上传' }: {
+function FailureView({ title, message, fileName, onRetry, buttonLabel }: {
   title: string
   message: string
   fileName: string | null
   onRetry: () => void
   buttonLabel?: string
 }) {
+  const { t } = useI18n()
+
   return (
     <div className="status-container">
       <div className="status-card">
@@ -173,7 +181,7 @@ function FailureView({ title, message, fileName, onRetry, buttonLabel = '重新�
           )}
 
           <button onClick={onRetry} className="failure-retry-btn">
-            {buttonLabel}
+            {buttonLabel || t('home.status.reupload')}
           </button>
         </div>
       </div>
@@ -183,6 +191,7 @@ function FailureView({ title, message, fileName, onRetry, buttonLabel = '重新�
 
 export function UploadStatus() {
   const { fileName, fileSize, status, progress, stage, modelInfo, error, reset, jobId } = useTranscriptionStore()
+  const { t } = useI18n()
   const [cancelling, setCancelling] = useState(false)
 
   const isProcessing = status === 'transcribing'
@@ -205,11 +214,11 @@ export function UploadStatus() {
       // 不读它，用户点「取消」看到的只是转圈停了一下，而任务照旧在跑、照旧花钱
       if (!result.ok) {
         setCancelling(false)
-        toast.error(result.error || '取消转写失败')
+        toast.error(result.error || t('home.status.cancelFailed'))
       }
     } catch (err) {
       setCancelling(false)
-      toast.error(err instanceof Error ? err.message : '取消转写失败')
+      toast.error(err instanceof Error ? err.message : t('home.status.cancelFailed'))
     }
     // 不在这里 reset：等 asr:start 以 canceled 结束，由 FileUploader 统一回到初始态
   }
@@ -217,11 +226,11 @@ export function UploadStatus() {
   if (isFailed) {
     return (
       <FailureView
-        title="音视频处理失败"
-        message={error || '未知错误'}
+        title={t('home.status.failedTitle')}
+        message={error || t('home.status.unknownError')}
         fileName={fileName}
         onRetry={handleRetry}
-        buttonLabel="重新上传"
+        buttonLabel={t('home.status.reupload')}
       />
     )
   }

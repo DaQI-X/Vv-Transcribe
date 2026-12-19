@@ -13,6 +13,8 @@
  * tests/formatTime.test.ts「时钟只剩一把尺」）。本文件的 formatSeconds 输出的是**数字**，
  * 用来把用户自己填进去的那个数原样念回给他，不参与读数口径。
  */
+// 走 core 而不是 `@/i18n`：本文件被 subtitleSpec 引进 `vv` 命令行那份产物，那层要摸 `document`
+import { t } from '../i18n/core'
 import type { TranscriptionSegment } from '@/types/transcription'
 
 export type TimelineEditResult =
@@ -65,23 +67,23 @@ export function shiftTimeline(
   offsetText: string,
 ): TimelineEditResult {
   const span = timelineSpan(segments)
-  if (!span) return { ok: false, error: '还没有字幕，时间轴没东西可移' }
+  if (!span) return { ok: false, error: t('voice.timeline.noSubtitles') }
 
   const offset = parseSeconds(offsetText)
   if (offset === null) {
     return {
       ok: false,
-      error: `偏移量得是一个数字（单位秒），比如 0.2 或 -1.5。你填的是「${offsetText.trim()}」`,
+      error: t('voice.timeline.offsetNotNumber', { value: offsetText.trim() }),
     }
   }
   const delta = roundMs(offset)
-  if (delta === 0) return { ok: false, error: '偏移量是 0，时间轴不会有任何变化；要往前挪就填负数' }
+  if (delta === 0) return { ok: false, error: t('voice.timeline.offsetZero') }
 
   const firstStart = roundMs(span.start + delta)
   if (firstStart < 0) {
     return {
       ok: false,
-      error: `最多只能往前 ${formatSeconds(span.start)} 秒：最早那段现在从 ${formatSeconds(span.start)} 秒开始，再往前就掉到 0 之前了`,
+      error: t('voice.timeline.shiftMax', { max: formatSeconds(span.start) }),
     }
   }
 
@@ -99,7 +101,13 @@ export function shiftTimeline(
     // 端点报「秒」而不是 00:02 那种读数：挪 0.5 秒时界面那格的时钟不动（formatTime 取整秒），
     // 回一句「现在从 00:02 到 00:32」听起来就像什么都没发生（#287 踩过同一坑，见那次的判据）。
     // 想看看懂的那个读数，编辑气泡底下有一行专门标着「界面读数」。
-    summary: `${count} 段整体${delta > 0 ? '往后' : '往前'} ${formatSeconds(Math.abs(delta))} 秒，轴现在是 ${formatSeconds(firstStart)}–${formatSeconds(shiftedEnd)} 秒`,
+    summary: t('voice.timeline.shiftSummary', {
+      count,
+      direction: delta > 0 ? t('voice.timeline.directionLater') : t('voice.timeline.directionEarlier'),
+      offset: formatSeconds(Math.abs(delta)),
+      start: formatSeconds(firstStart),
+      end: formatSeconds(shiftedEnd),
+    }),
   }
 }
 
@@ -117,21 +125,21 @@ export function editSegmentTimes(
   endText: string,
 ): TimelineEditResult {
   const index = locate(segments, segmentId)
-  if (index < 0) return NOT_FOUND
+  if (index < 0) return notFound()
   const current = segments[index]
 
   const parsedStart = parseSeconds(startText)
   if (parsedStart === null) {
     return {
       ok: false,
-      error: `「起」得是一个数字（单位秒），比如 12.5。你填的是「${startText.trim()}」`,
+      error: t('voice.timeline.startNotNumber', { value: startText.trim() }),
     }
   }
   const parsedEnd = parseSeconds(endText)
   if (parsedEnd === null) {
     return {
       ok: false,
-      error: `「止」得是一个数字（单位秒），比如 15.3。你填的是「${endText.trim()}」`,
+      error: t('voice.timeline.endNotNumber', { value: endText.trim() }),
     }
   }
 
@@ -139,15 +147,18 @@ export function editSegmentTimes(
   const endTime = roundMs(parsedEnd)
 
   if (startTime < 0) {
-    return { ok: false, error: `起点不能早于 0 秒（你填的是 ${formatSeconds(startTime)} 秒）` }
+    return { ok: false, error: t('voice.timeline.startBeforeZero', { value: formatSeconds(startTime) }) }
   }
   if (endTime <= startTime) {
     return {
       ok: false,
       error:
         endTime === startTime
-          ? `止点必须晚于起点：两格都填了 ${formatSeconds(startTime)} 秒，这一段长度是 0`
-          : `止点必须晚于起点：填的是 ${formatSeconds(startTime)} → ${formatSeconds(endTime)} 秒，这一段是倒着的`,
+          ? t('voice.timeline.timesEqual', { value: formatSeconds(startTime) })
+          : t('voice.timeline.timesReversed', {
+              start: formatSeconds(startTime),
+              end: formatSeconds(endTime),
+            }),
     }
   }
 
@@ -155,14 +166,14 @@ export function editSegmentTimes(
   if (prev && startTime < roundMs(prev.endTime)) {
     return {
       ok: false,
-      error: `起点不能早于上一段的止点 ${formatSeconds(prev.endTime)} 秒：两段重叠时播放器只亮先命中的那段、配音铺轴也跟着错位。要挪到那儿，先把上一段改掉`,
+      error: t('voice.timeline.overlapsPrev', { time: formatSeconds(prev.endTime) }),
     }
   }
   const next = index + 1 < segments.length ? segments[index + 1] : undefined
   if (next && endTime > roundMs(next.startTime)) {
     return {
       ok: false,
-      error: `止点不能晚于下一段的起点 ${formatSeconds(next.startTime)} 秒：两段重叠时播放器只亮先命中的那段、配音铺轴也跟着错位。要挪到那儿，先把下一段改掉`,
+      error: t('voice.timeline.overlapsNext', { time: formatSeconds(next.startTime) }),
     }
   }
 
@@ -172,7 +183,10 @@ export function editSegmentTimes(
     ok: true,
     segments: nextSegments,
     changed,
-    summary: `这一段现在是 ${formatSeconds(startTime)} → ${formatSeconds(endTime)} 秒`,
+    summary: t('voice.timeline.segmentUpdated', {
+      start: formatSeconds(startTime),
+      end: formatSeconds(endTime),
+    }),
   }
 }
 
@@ -206,7 +220,10 @@ function locate(segments: TranscriptionSegment[], segmentId: string): number {
 }
 
 /** 列表在编辑期间变了（校对回写、切了另一个文件）时都要给同一句话，别报 undefined */
-const NOT_FOUND = { ok: false, error: '没找到这一段，列表可能已经变了；重新点一下那行再试' } as const
+// 原先这是模块顶层的常量：那句话会在加载时把中文固化。改成现取，切语言后拼出来的才是当前语言
+function notFound(): TimelineEditResult {
+  return { ok: false, error: t('voice.timeline.notFound') }
+}
 
 /**
  * 拆段：文字按 `cutChar`（这一行 textarea 的光标位）分开，时间按两半的字数分摊这一段的时长。
@@ -227,7 +244,7 @@ export function splitSegment(
   cutChar: number,
 ): TimelineEditResult {
   const index = locate(segments, segmentId)
-  if (index < 0) return NOT_FOUND
+  if (index < 0) return notFound()
   const current = segments[index]
 
   // 落在代理对中间会把一个字切成两半，两边各剩一个乱码字符（emoji 和生僻字都是两个字码）：
@@ -240,7 +257,9 @@ export function splitSegment(
   if (!head.trim() || !tail.trim()) {
     return {
       ok: false,
-      error: `文字切点得落在字与字之间：现在切出来${head.trim() ? '后半' : '前半'}是空的。把光标点到要分开的两个字中间，再右键这一行`,
+      error: t('voice.timeline.cutEmpty', {
+        side: head.trim() ? t('voice.timeline.sideTail') : t('voice.timeline.sideHead'),
+      }),
     }
   }
 
@@ -252,7 +271,7 @@ export function splitSegment(
   if (splitAt <= start || splitAt >= end) {
     return {
       ok: false,
-      error: `这一段只有 ${formatSeconds(start)}–${formatSeconds(end)} 秒，摊不出两半都落得住的起止。先把这一段的止点改晚一点（或起点改早一点）再拆`,
+      error: t('voice.timeline.splitTooShort', { start: formatSeconds(start), end: formatSeconds(end) }),
     }
   }
 
@@ -267,7 +286,13 @@ export function splitSegment(
     ok: true,
     segments: [...segments.slice(0, index), first, second, ...segments.slice(index + 1)],
     changed: true,
-    summary: `拆成两段：${formatSeconds(start)}–${formatSeconds(splitAt)} 和 ${formatSeconds(splitAt)}–${formatSeconds(end)} 秒（按 ${headChars}/${tailChars} 字摊的时间；落点不对就改这两段的起止）`,
+    summary: t('voice.timeline.splitSummary', {
+      start: formatSeconds(start),
+      cut: formatSeconds(splitAt),
+      end: formatSeconds(end),
+      headChars,
+      tailChars,
+    }),
   }
 }
 
@@ -284,13 +309,13 @@ export function mergeSegment(
   segmentId: string,
 ): TimelineEditResult {
   const index = locate(segments, segmentId)
-  if (index < 0) return NOT_FOUND
+  if (index < 0) return notFound()
   const current = segments[index]
   const next = index + 1 < segments.length ? segments[index + 1] : undefined
   if (!next) {
     return {
       ok: false,
-      error: '这已经是最后一行，下面没有可并的段。要并进来的是上面那条的话，去它那一行右键',
+      error: t('voice.timeline.mergeLast'),
     }
   }
 
@@ -302,9 +327,20 @@ export function mergeSegment(
     ok: true,
     segments: [...segments.slice(0, index), merged, ...segments.slice(index + 2)],
     changed: true,
-    summary: `并成一段：${formatSeconds(startTime)}–${formatSeconds(endTime)} 秒、${charCount(merged.text)} 字${
-      gap > 0 ? `，中间 ${formatSeconds(current.endTime)}–${formatSeconds(next.startTime)} 秒原本是空档` : ''
-    }`,
+    summary:
+      gap > 0
+        ? t('voice.timeline.mergeSummaryGap', {
+            start: formatSeconds(startTime),
+            end: formatSeconds(endTime),
+            chars: charCount(merged.text),
+            gapStart: formatSeconds(current.endTime),
+            gapEnd: formatSeconds(next.startTime),
+          })
+        : t('voice.timeline.mergeSummary', {
+            start: formatSeconds(startTime),
+            end: formatSeconds(endTime),
+            chars: charCount(merged.text),
+          }),
   }
 }
 
@@ -320,27 +356,29 @@ export function deleteSegment(
   segmentId: string,
 ): TimelineEditResult {
   const index = locate(segments, segmentId)
-  if (index < 0) return NOT_FOUND
+  if (index < 0) return notFound()
   const remaining = segments.filter(Boolean).length - 1
   if (remaining < 1) {
     return {
       ok: false,
-      error: '这是最后一段，删掉就没有字幕可导出、也没法撤销。要整份重来，用返回按钮回上传页',
+      error: t('voice.timeline.deleteLast'),
     }
   }
 
   const prev = index > 0 ? segments[index - 1] : undefined
   const next = index + 1 < segments.length ? segments[index + 1] : undefined
   // 邻居原本贴着、删完就多出一个空档——这一句要让用户看见，否则他只知道行数少了
-  let gapNote = ''
+  let gapNote: { gapStart: string; gapEnd: string } | null = null
   if (prev && next) {
     const gap = roundMs(next.startTime) - roundMs(prev.endTime)
-    if (gap > 0) gapNote = `；${formatSeconds(prev.endTime)}–${formatSeconds(next.startTime)} 秒现在是空档`
+    if (gap > 0) gapNote = { gapStart: formatSeconds(prev.endTime), gapEnd: formatSeconds(next.startTime) }
   }
   return {
     ok: true,
     segments: [...segments.slice(0, index), ...segments.slice(index + 1)],
     changed: true,
-    summary: `删掉这一段，还剩 ${remaining} 段${gapNote}`,
+    summary: gapNote
+      ? t('voice.timeline.deleteSummaryGap', { count: remaining, ...gapNote })
+      : t('voice.timeline.deleteSummary', { count: remaining }),
   }
 }

@@ -6,6 +6,10 @@
  * 1. ASR 错误表：确定性修正已知同音字错误（如"决性→觉性"）
  * 2. 词典验证：用修正后的词查词典，获取释义注入 prompt
  * 3. Prompt 强化：强调语音识别同音字错误，附带已修正线索
+ *
+ * #256 的边界：这个文件里进字典的只有下面那几句 `throw`／`changes`／`explanation`（它们会到界面）。
+ * DEFAULT_PROMPT、buildGenericPrompt、两处 prompt 拼接与 LANGUAGE_NAMES 都发给模型、不给用户读，
+ * 翻成英文等于换一次模型行为，所以按口径原样留中文。
  */
 import type { AIProvider, DifferenceItem, ExplanationResult, ReferenceIssue } from './types'
 import { appendApiPath } from '../apiPath'
@@ -14,6 +18,8 @@ import {
   buildDictionaryContext,
   buildDistinctionContext,
 } from '../ruleProofread'
+// 相对路径不是笔误：electron 的构建入口没有 `@` 别名，lib 里也没有 DOM（见 ipc/guard.ts 同款注释）
+import { t } from '../../../../src/i18n/core'
 
 interface OpenAICompatibleConfig {
   apiKey: string
@@ -142,7 +148,7 @@ export class OpenAICompatibleProvider implements AIProvider {
       // 对方回完头不再吐 body 时这里就是无限转圈，那 60 秒的闸形同虚设。
       if (!response.ok) {
         const errorText = await response.text()
-        throw new Error(`AI 校对请求失败 (${response.status}): ${errorText}`)
+        throw new Error(t('main.ai.provider.correctHttpFail', { status: response.status, detail: errorText }))
       }
 
       const result = (await response.json()) as {
@@ -151,7 +157,7 @@ export class OpenAICompatibleProvider implements AIProvider {
       const content = result.choices?.[0]?.message?.content
 
       if (!content) {
-        throw new Error('AI 返回内容为空')
+        throw new Error(t('main.ai.provider.correctEmpty'))
       }
 
       try {
@@ -161,11 +167,11 @@ export class OpenAICompatibleProvider implements AIProvider {
           changes: parsed.changes ?? [],
         }
       } catch {
-        return { corrected: content, changes: ['AI 返回格式异常，已返回原始响应'] }
+        return { corrected: content, changes: [t('main.ai.provider.correctBadJson')] }
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('AI 校对请求超时（60秒），请检查网络连接或 API 配置')
+        throw new Error(t('main.ai.provider.correctTimeout'))
       }
       throw err
     } finally {
@@ -218,7 +224,7 @@ ${dictContext}`
 
       if (!response.ok) {
         const errorText = await response.text()
-        throw new Error(`AI 解释请求失败 (${response.status}): ${errorText}`)
+        throw new Error(t('main.ai.provider.explainHttpFail', { status: response.status, detail: errorText }))
       }
 
       const result = (await response.json()) as {
@@ -227,7 +233,7 @@ ${dictContext}`
       const content = result.choices?.[0]?.message?.content
 
       if (!content) {
-        throw new Error('AI 解释返回为空')
+        throw new Error(t('main.ai.provider.explainEmpty'))
       }
 
       try {
@@ -238,11 +244,11 @@ ${dictContext}`
           dictionaryHint: e.dictionaryHint,
         }))
       } catch {
-        return differences.map(() => ({ explanation: 'AI 返回格式异常' }))
+        return differences.map(() => ({ explanation: t('main.ai.provider.explainBadJson') }))
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('AI 解释请求超时（60秒），请检查网络连接或 API 配置')
+        throw new Error(t('main.ai.provider.explainTimeout'))
       }
       throw err
     } finally {
@@ -308,7 +314,7 @@ ${dictContext}`
 
       if (!response.ok) {
         const errorText = await response.text()
-        throw new Error(`AI 参考文本分析请求失败 (${response.status}): ${errorText}`)
+        throw new Error(t('main.ai.provider.refHttpFail', { status: response.status, detail: errorText }))
       }
 
       const result = (await response.json()) as {
@@ -317,7 +323,7 @@ ${dictContext}`
       const content = result.choices?.[0]?.message?.content
 
       if (!content) {
-        throw new Error('AI 参考文本分析返回为空')
+        throw new Error(t('main.ai.provider.refEmpty'))
       }
 
       try {
@@ -336,7 +342,7 @@ ${dictContext}`
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('AI 参考文本分析请求超时（60秒），请检查网络连接或 API 配置')
+        throw new Error(t('main.ai.provider.refTimeout'))
       }
       throw err
     } finally {

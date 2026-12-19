@@ -18,6 +18,8 @@ import { getASRConfig, normalizeLocalModel, resolveProfileId } from './settingsS
 import { addHistoryRecord } from './historyService'
 import type { ASRModelInfo, ASRSegment, ASRStage } from './asr/types'
 import { logger } from './logger'
+// 相对路径：electron 构建没有 `@` 别名，且 tsconfig.electron.json 的 lib 无 DOM（同 guard.ts）
+import { t } from '../../../src/i18n/core'
 
 const TAG = 'ASRJob'
 
@@ -169,7 +171,7 @@ export async function startTranscribeJob(
 
     return { jobId, success: true, segments: result.segments, provider: result.provider }
   } catch (err) {
-    const message = err instanceof Error ? err.message : '转写失败'
+    const message = err instanceof Error ? err.message : t('main.asr.transcribeFailed')
     // 用户主动取消时 signal.aborted 为真：回传 canceled 让渲染层退回初始态而不是弹「处理失败」
     const canceled = signal.signal.aborted
     if (canceled) {
@@ -191,7 +193,7 @@ export async function startTranscribeJob(
     }
     activeJobs.delete(jobId)
 
-    return { jobId, success: false, canceled, error: canceled ? '转写已取消' : message }
+    return { jobId, success: false, canceled, error: canceled ? t('main.asr.canceled') : message }
   }
 }
 

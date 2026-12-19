@@ -5,6 +5,7 @@
  */
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { toast } from '@/components/ui/Toast'
+import { t } from '@/i18n'
 
 /**
  * 三个地方都要用它（设置页的按钮、保存失败的 toast、启动时的提示），所以留一处实现：
@@ -16,9 +17,10 @@ export async function openUserDataDirectory(): Promise<void> {
   try {
     const result = await api.openUserDataDirectory()
     if (!result.success) {
-      toast.error(`打开数据目录失败：${result.error || '未知原因'}`)
+      // result.error 是主进程那句原话，它在生成那一站已经翻过（见 src/i18n/core.ts）
+      toast.error(t('home.data.openFailed', { reason: result.error || t('home.data.unknownReason') }))
     }
   } catch {
-    toast.error('打开数据目录失败')
+    toast.error(t('home.data.failed'))
   }
 }

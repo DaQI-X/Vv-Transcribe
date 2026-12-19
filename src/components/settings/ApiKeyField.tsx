@@ -10,13 +10,23 @@
  */
 import { useState } from 'react'
 import { Eye, EyeOff, Trash2, TriangleAlert } from 'lucide-react'
+import { t, useI18n } from '@/i18n'
 import type { KeyStatus } from '@/utils/readiness'
 
-/** 主进程只给状态不给值，所以界面能说清的只有「有没有、能不能用、是不是明文」这三件事 */
+/**
+ * 主进程只给状态不给值，所以界面能说清的只有「有没有、能不能用、是不是明文」这三件事。
+ * 三格都写成 getter：这张表在模块加载时就建好了，写死等于把中文冻在切语言之前。
+ */
 const KEY_STATUS_HINT: Record<Exclude<KeyStatus, 'none'>, string> = {
-  encrypted: '已加密保存在本机 · 留空表示不修改',
-  plaintext: '已保存在本机，但这条是明文 · 留空表示不修改',
-  unreadable: '这台机器读不出已保存的那把 Key（可能换过电脑，或系统密钥库被清过），重新填写并保存即可',
+  get encrypted() {
+    return t('apiKey.status.encrypted')
+  },
+  get plaintext() {
+    return t('apiKey.status.plaintext')
+  },
+  get unreadable() {
+    return t('apiKey.status.unreadable')
+  },
 }
 
 /** 认不准的状态一律按「没有」处理，别让界面上凭空多出一种可能值 */
@@ -87,20 +97,22 @@ export function ApiKeyField({
   onChange,
   onClear,
 }: ApiKeyFieldProps) {
+  // 订阅语言：占位与那几句提示都在渲染里现取（表里那几个 getter 走的还是模块级的 t）
+  const { t } = useI18n()
   const typed = value.trim() !== ''
   return (
     <>
       <PasswordInput
         value={value}
         onChange={onChange}
-        placeholder={status === 'none' ? 'sk-...' : '已保存 · 留空不修改'}
+        placeholder={status === 'none' ? 'sk-...' : t('apiKey.placeholder.saved')}
         disabled={disabled}
       />
       <span className="settings-form-hint">
         {cleared
-          ? `将在点「${saveLabel}」后清除已保存的 Key`
+          ? t('apiKey.hint.willClear', { save: saveLabel })
           : typed
-            ? (typedHint ?? `点「${saveLabel}」后替换已保存的 Key`)
+            ? (typedHint ?? t('apiKey.hint.willReplace', { save: saveLabel }))
             : status === 'none'
               ? emptyHint
               : KEY_STATUS_HINT[status]}
@@ -114,13 +126,13 @@ export function ApiKeyField({
           style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 6 }}
         >
           <Trash2 size={12} />
-          清除已保存的 Key
+          {t('apiKey.clearSaved')}
         </button>
       )}
       {!encryptable && (
         <span className="settings-form-hint" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <TriangleAlert size={12} style={{ color: '#d97706' }} />
-          这台机器用不了系统密钥库，这把 Key 只能以明文存在配置文件里
+          {t('apiKey.plaintextWarn')}
         </span>
       )}
     </>

@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { logger } from './logger'
 import { terminateWithEscalation, KILL_GRACE_MS } from './childKill'
+import { t } from '../../../src/i18n/core'
 
 // 手动解析 ffmpeg 和 ffprobe 路径，避免 asar 打包后 require.resolve 失效
 function getBinaryPath(binaryName: string): string {
@@ -48,7 +49,7 @@ function getBinaryPath(binaryName: string): string {
     return resolved
   } catch (err: any) {
     logger.error('AudioProcessor', `Failed to resolve ${binaryName}`, err.message)
-    throw new Error(`无法找到 ${binaryName} 二进制文件`)
+    throw new Error(t('main.dl.binaryMissing', { name: binaryName }))
   }
 }
 
@@ -138,7 +139,7 @@ export function probeFile(filePath: string, options: AudioJobOptions = {}): Prom
         { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
       )
     } catch (err) {
-      reject(new Error(`没能启动 ffprobe：${err instanceof Error ? err.message : String(err)}`))
+      reject(new Error(t('main.dl.ffprobeSpawnFail', { reason: err instanceof Error ? err.message : String(err) })))
       return
     }
 
@@ -178,22 +179,24 @@ export function probeFile(filePath: string, options: AudioJobOptions = {}): Prom
     })
     child.on('error', (err) => {
       logger.serviceError('AudioProcessor', 'probeFile', err)
-      settle(() => reject(new Error(`没能启动 ffprobe：${err.message}`)))
+      settle(() => reject(new Error(t('main.dl.ffprobeSpawnFail', { reason: err.message }))))
     })
     child.on('close', (code) => {
       if (outcome === 'canceled') {
-        settle(() => reject(new Error('文件探测已取消')))
+        settle(() => reject(new Error(t('main.dl.probeCanceled'))))
         return
       }
       if (outcome === 'timeout') {
         settle(() =>
-          reject(new Error(`读取文件信息超时（${PROBE_TIMEOUT_MS / 1000} 秒）。这个文件可能在移动硬盘或网络盘上，请先拷到本机再试`))
+          reject(new Error(t('main.dl.probeTimeout', { sec: PROBE_TIMEOUT_MS / 1000 })))
         )
         return
       }
       if (code !== 0) {
         logger.warn('AudioProcessor', 'ffprobe exited non-zero', { code, stderr: stderr.slice(-400) })
-        settle(() => reject(new Error(`无法读取文件信息: ${stderr.trim().slice(-300) || `ffprobe 退出码 ${code}`}`)))
+        settle(() =>
+          reject(new Error(t('main.dl.probeReadFail', { detail: stderr.trim().slice(-300) || t('main.dl.ffprobeExitCode', { code: String(code) }) })))
+        )
         return
       }
       let raw: { format?: { duration?: unknown }; streams?: Array<Record<string, unknown>> }
@@ -201,7 +204,7 @@ export function probeFile(filePath: string, options: AudioJobOptions = {}): Prom
         raw = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       } catch (err) {
         logger.serviceError('AudioProcessor', 'probeFile', err)
-        settle(() => reject(new Error('无法读取文件信息: ffprobe 的输出不是可以解析的 JSON')))
+        settle(() => reject(new Error(t('main.dl.probeNotJson'))))
         return
       }
       const audioStream = raw.streams?.find((s) => s.codec_type === 'audio')
@@ -249,7 +252,7 @@ export async function extractAudio(filePath: string, options: AudioJobOptions = 
   if (!metadata.hasAudio) {
     logger.warn('AudioProcessor', 'File has no audio stream', { name: basename(filePath) })
     await cleanupTemp(tempDir)
-    throw new Error('该文件不包含音频轨道，无法转写')
+    throw new Error(t('main.dl.noAudioTrack'))
   }
 
   await new Promise<void>((resolve, reject) => {
@@ -292,8 +295,8 @@ export async function extractAudio(filePath: string, options: AudioJobOptions = 
       if (settled) return
       logger.info('AudioProcessor', 'Audio extraction canceled by user')
       stopFfmpeg(command, proc)
-      // 这句要能被调用方认出来是「用户自己按的」：transcribeJob 按同一句口径把它记成用户动作而不是故障
-      fail('音频提取已取消')
+      // 取消不是故障：transcribeJob 靠 signal.aborted 认这笔账（不回读这句话），这句只给界面看
+      fail(t('main.dl.extractCanceled'))
     }
     poll = setInterval(() => {
       stat(wavPath)
@@ -312,10 +315,7 @@ export async function extractAudio(filePath: string, options: AudioJobOptions = 
             stalledForMs: Date.now() - grewAt,
           })
           stopFfmpeg(command, proc)
-          fail(
-            `音频提取卡住了（${EXTRACT_STALL_MS / 1000} 秒没有任何进展），已中止。` +
-              '素材如果在移动硬盘或网络盘上，请先拷到本机再重试'
-          )
+          fail(t('main.dl.extractStalled', { sec: EXTRACT_STALL_MS / 1000 }))
         })
     }, EXTRACT_POLL_MS)
     poll.unref()
@@ -334,7 +334,7 @@ export async function extractAudio(filePath: string, options: AudioJobOptions = 
       })
       .on('error', (err: Error) => {
         logger.serviceError('AudioProcessor', 'extractAudio', err)
-        fail(`音频提取失败: ${err.message}`)
+        fail(t('main.dl.extractFailed', { reason: err.message }))
       })
       .save(wavPath)
   })

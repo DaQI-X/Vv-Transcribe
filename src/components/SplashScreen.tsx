@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from 'react'
 import logoImage from '@/assets/public/lottie/Vv Transcribe Open.png'
+import { t } from '@/i18n'
 
 interface SplashScreenProps {
   visible: boolean
@@ -80,7 +81,7 @@ export function SplashScreen({ visible, phase }: SplashScreenProps) {
             transition: 'opacity 0.3s ease-out',
           }}
         >
-          {phase ?? '正在启动'}
+          {phase ?? t('boot.phase.starting')}
         </div>
       </div>
       <style>{`

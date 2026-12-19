@@ -13,6 +13,8 @@ import { toSimplified } from './simplifyChinese'
 import { asrFileProblem, asrVendorUsesOrderFlow, buildAsrRequest, readAsrResponse } from './asrVendor'
 import { iflytekFailTypeMessage, runIflytekOrderFlow } from './iflytekAsr'
 import { logger } from '../logger'
+// 相对路径：electron 构建没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（同 ipc/guard.ts）
+import { t } from '../../../../src/i18n/core'
 
 const TAG = 'CloudASR'
 
@@ -173,7 +175,11 @@ export class CloudASRProvider implements ASRProvider {
         // 带上最终 URL：用户照文档粘的就是这条路径，看不出应用在后面又接了一层，
         // 「404」这三个字本身没法定位，念出打出去的那条地址才能自查
         throw new Error(
-          `云端转写接口返回 ${response.status}（POST ${shape.url}）：${errorText.slice(0, 200) || '对方没有附带说明'}`
+          t('main.asr.cloudHttpFail', {
+            status: response.status,
+            url: shape.url,
+            detail: errorText.slice(0, 200) || t('main.asr.cloudNoDetail'),
+          })
         )
       }
 
@@ -185,8 +191,10 @@ export class CloudASRProvider implements ASRProvider {
       // 但给用户的出路完全不同：一句是他自己按的，另一句是这一家一小时没回
       if (timedOut) {
         throw new Error(
-          `云端转写等了 ${CLOUD_DEADLINE_MS / 60_000} 分钟也没有回音，这一趟已中止（POST ${shape.url}）。` +
-            '素材很长、或这家服务前面在排队时本来就可能这么久，可以稍后拿同一份音频再试一次'
+          t('main.asr.cloudTimeout', {
+            minutes: CLOUD_DEADLINE_MS / 60_000,
+            url: shape.url,
+          })
         )
       }
       throw err
@@ -231,14 +239,18 @@ export class CloudASRProvider implements ASRProvider {
 
     if (!flow.completed) {
       throw new Error(
-        `讯飞转写等到上限还没出结果（订单号 ${flow.orderId}，已查询 ${flow.polls} 次）。` +
-          '这一家收长音频本来就要排队等，可以拿这个订单号稍后再查，或改用别的服务'
+        t('main.asr.orderTimeout', { orderId: flow.orderId, polls: flow.polls })
       )
     }
     if (flow.failType !== 0) {
       // 静音文件也走这一条：真转写里它意味着「这一段对方什么都没听出来」，
       // 交一份空字幕给编辑器等于让用户对着空白猜原因（自检那边把这一档判成通过，两处口径不同是有意的）
-      throw new Error(`讯飞这一单没转出结果：${iflytekFailTypeMessage(flow.failType)}（订单号 ${flow.orderId}）`)
+      throw new Error(
+        t('main.asr.orderFailed', {
+          reason: iflytekFailTypeMessage(flow.failType),
+          orderId: flow.orderId,
+        })
+      )
     }
 
     const segments: ASRSegment[] = flow.segments.map((seg) => ({

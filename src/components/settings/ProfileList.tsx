@@ -19,6 +19,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { sentenceGap, useI18n } from '@/i18n'
 import {
   PROFILE_CAP_SPEC,
   profileRowHost,
@@ -56,6 +57,7 @@ export function ProfileList({
   onCreate,
   onDelete,
 }: ProfileListProps) {
+  const { t } = useI18n()
   const spec = PROFILE_CAP_SPEC[capability]
   const [confirmingId, setConfirmingId] = useState('')
   const popRef = useRef<HTMLDivElement | null>(null)
@@ -95,10 +97,7 @@ export function ProfileList({
     return (
       <div className="settings-form-group">
         <label className="settings-form-label">{spec.listLabel}</label>
-        <span className="settings-form-hint">
-          方案列表这次没读出来——磁盘上已有的方案不会因此消失。新建、编辑、删除也先别用：
-          关掉设置窗口重开一次。
-        </span>
+        <span className="settings-form-hint">{t('profile.list.loadFailed')}</span>
       </div>
     )
   }
@@ -120,10 +119,10 @@ export function ProfileList({
             const isLast = list.length === 1
             const currentTail = isCurrent
               ? isLast
-                ? `它是最后一条，也是「当前使用」那条——删掉后这一档一条方案都没有，${spec.activity}会被拦下`
-                : `它是「当前使用」那条——删掉后这几套里没有正在使用的方案，${spec.activity}会被拦下`
+                ? t('profile.confirm.tail.lastCurrent', { activity: spec.activity })
+                : t('profile.confirm.tail.current', { activity: spec.activity })
               : isLast
-                ? '这是最后一条，删掉后这一档一条方案都没有'
+                ? t('profile.confirm.tail.last')
                 : ''
             return (
               <div
@@ -140,7 +139,7 @@ export function ProfileList({
                   </span>
                 </span>
                 <span className="profile-row__actions">
-                  {isCurrent && <span className="profile-row__chip">当前使用</span>}
+                  {isCurrent && <span className="profile-row__chip">{t('profile.row.current')}</span>}
                   <button
                     type="button"
                     className="settings-modal__dict-update-btn"
@@ -149,7 +148,7 @@ export function ProfileList({
                     onClick={() => onEdit(profile.id)}
                   >
                     <Pencil size={12} />
-                    {isEditing ? '编辑中' : '编辑'}
+                    {isEditing ? t('profile.row.editing') : t('profile.row.edit')}
                   </button>
                   <button
                     type="button"
@@ -159,16 +158,20 @@ export function ProfileList({
                     onClick={() => setConfirmingId(profile.id)}
                   >
                     <Trash2 size={12} />
-                    删除
+                    {t('profile.row.remove')}
                   </button>
                 </span>
                 {isConfirming && (
                   <div className="profile-confirm-pop" ref={popRef} role="dialog" aria-modal="false">
                     <span className="profile-confirm-pop__text">
-                      删掉「{profileRowTitle(capability, profile)}」？这一套的
-                      {spec.credSummary}
-                      {profile.keyStatus === 'none' ? '' : '、API Key'}
-                      一起没掉，撤不回来。{currentTail}
+                      {t('profile.confirm.ask', { name: profileRowTitle(capability, profile) })}
+                      {sentenceGap()}
+                      {t('profile.confirm.sweep', {
+                        credentials:
+                          spec.credSummary +
+                          (profile.keyStatus === 'none' ? '' : t('profile.confirm.andApiKey')),
+                      })}
+                      {currentTail}
                     </span>
                     <span className="profile-confirm-pop__actions">
                       <button
@@ -177,7 +180,7 @@ export function ProfileList({
                         disabled={busy}
                         onClick={() => setConfirmingId('')}
                       >
-                        取消
+                        {t('profile.cancel')}
                       </button>
                       <button
                         type="button"
@@ -189,7 +192,7 @@ export function ProfileList({
                         }}
                       >
                         <Trash2 size={12} />
-                        删除
+                        {t('profile.row.remove')}
                       </button>
                     </span>
                   </div>
@@ -211,14 +214,14 @@ export function ProfileList({
             onClick={onCreate}
           >
             <Plus size={12} />
-            新建API接入
+            {t('profile.newEntry')}
           </button>
         )}
       </div>
 
       {atLimit && (
         <span className="settings-form-hint">
-          最多 {profiles.maxProfiles} 套，要再建一套先删掉一条
+          {t('profile.limitHint', { max: profiles.maxProfiles })}
         </span>
       )}
 
@@ -231,7 +234,7 @@ export function ProfileList({
         // 有方案、却没有「当前使用」那一条（删掉的就是那条，或建的时候没勾上）：
         // 这时这一档开不了工，得让人知道是「没选」而不是「没配」
         <span className="settings-form-hint">
-          这几套里没有「当前使用」的那一条，{spec.activity}会被拦下：进那一行的「编辑」勾上再保存。
+          {t('profile.noCurrentHint', { activity: spec.activity })}
         </span>
       )}
     </div>

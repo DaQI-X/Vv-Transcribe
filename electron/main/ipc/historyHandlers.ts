@@ -21,6 +21,9 @@ import {
   type HistoryResult,
 } from '../services/historyService'
 import { logger } from '../services/logger'
+// 相对路径引 core（见 guard.ts 同款注释）。这里句子必须**在调用时**取，不能进模块常量：
+// 主进程的语言是 settingsService 读盘那一刻才写进 core 的，模块加载期取到的是缺档中文。
+import { t } from '../../../src/i18n/core'
 import { failOkError, ipcHandle } from './guard'
 
 /**
@@ -31,7 +34,8 @@ function idOf(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : ''
 }
 
-const BAD_ID: HistoryResult = { ok: false, error: '记录 id 必须是字符串' }
+/** 原来是一条模块级常量：语言要到 settingsService 读盘才定，常量会把缺档中文冻住，所以改成现取 */
+const badId = (): HistoryResult => ({ ok: false, error: t('main.misc.badId') })
 
 /** history:reveal 的形状跟 app:openLogDirectory 那几条一致（success 而不是 ok），失败值也照那个形状造 */
 const failReveal = (message: string) => ({ success: false, error: message })
@@ -51,7 +55,7 @@ export function registerHistoryHandlers() {
     'history:keep',
     (_event, id: unknown, draftText: unknown): Promise<HistoryResult> =>
       idOf(id) === ''
-        ? Promise.resolve(BAD_ID)
+        ? Promise.resolve(badId())
         : keepHistory(idOf(id), typeof draftText === 'string' ? draftText : undefined),
     failOkError
   )
@@ -60,7 +64,7 @@ export function registerHistoryHandlers() {
   ipcHandle(
     'history:dropCopies',
     (_event, id: unknown): Promise<HistoryResult> =>
-      idOf(id) === '' ? Promise.resolve(BAD_ID) : dropHistoryCopies(idOf(id)),
+      idOf(id) === '' ? Promise.resolve(badId()) : dropHistoryCopies(idOf(id)),
     failOkError
   )
 
@@ -68,7 +72,7 @@ export function registerHistoryHandlers() {
   ipcHandle(
     'history:delete',
     (_event, id: unknown): Promise<HistoryResult> =>
-      idOf(id) === '' ? Promise.resolve(BAD_ID) : deleteHistoryRecord(idOf(id)),
+      idOf(id) === '' ? Promise.resolve(badId()) : deleteHistoryRecord(idOf(id)),
     failOkError
   )
 
@@ -81,9 +85,9 @@ export function registerHistoryHandlers() {
    */
   ipcHandle('history:reveal', async (_event, id: unknown) => {
     const recordId = idOf(id)
-    if (recordId === '') return { success: false, error: '记录 id 必须是字符串' }
+    if (recordId === '') return { success: false, error: t('main.misc.badId') }
     const { path, error } = await resolveHistoryKeptFile(recordId)
-    if (!path) return { success: false, error: error ?? '这一条没有可以显示的副本' }
+    if (!path) return { success: false, error: error ?? t('main.misc.noCopyToShow') }
     // 日志里只落文件名：整条路径进 app.log 会被用户原样发回来，而 records/keep 底下是稿子正文
     logger.userAction('History copy revealed', { name: path.split(/[\\/]/).pop() })
     shell.showItemInFolder(path)

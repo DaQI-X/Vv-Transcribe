@@ -24,23 +24,39 @@
  * 没有的词被直接跳过、不出声也不报错——一段 90 词的真实英文旁白里跳了 3 个（subtitles、SRT、VTT）。
  * 说清这件事是「先试听一句再整段」这条流程存在的理由，不写就等于让用户对着一条缺词的音轨找原因。
  */
+import { t } from '@/i18n'
 
 /** 默认档：中文效果优先（拍板过的首发范围） */
 export const LOCAL_TTS_DEFAULT_ENGINE = 'sherpa-onnx-vits-zh-ll'
 
+/**
+ * 这张表在文件加载时就建好了，所以 `label` / `caveat` 走**取值时才查字典**的 getter，
+ * 而不是模块作用域固化一份中文：切语言时这里不重建对象也能念出新语言（调用点是下拉与提示，
+ * 都在 React 渲染里读属性，组件订阅了语言就会重画）。形状与调用点一个字没动。
+ */
 export const LOCAL_TTS_ENGINE_OPTIONS: {
   value: string
   label: string
   inAppDownload: boolean
   caveat: string
 }[] = [
-  { value: 'sherpa-onnx-vits-zh-ll', label: 'VITS（体积小，音色支持少）', inAppDownload: true, caveat: '' },
+  {
+    value: 'sherpa-onnx-vits-zh-ll',
+    get label() {
+      return t('ttsEngine.vits.label')
+    },
+    inAppDownload: true,
+    caveat: '',
+  },
   {
     value: 'kokoro-multi-lang-v1_1',
-    label: 'Kokoro（体积大，音色支持多）',
+    get label() {
+      return t('ttsEngine.kokoro.label')
+    },
     inAppDownload: true,
-    caveat:
-      'Kokoro 的英文按词表念：词表里没有的词（品牌名、缩写、部分复数形式）会被跳过，不出声也不报错。整段配音前先在页面里试听一句。',
+    get caveat() {
+      return t('ttsEngine.kokoro.caveat')
+    },
   },
 ]
 
@@ -65,7 +81,7 @@ export function localTtsEngineCaveat(id: string): string {
  */
 export function modelPresenceTag(id: string, present: boolean | undefined): string {
   if (present !== false) return ''
-  return hasInAppDownload(id) ? '（模型还没下载）' : '（本版没有下载包）'
+  return hasInAppDownload(id) ? t('ttsEngine.tag.modelMissing') : t('ttsEngine.tag.noPackage')
 }
 
 /**
@@ -78,16 +94,23 @@ export function modelPresenceTag(id: string, present: boolean | undefined): stri
 export function missingModelHint(id: string): string {
   const label = localTtsEngineLabel(id)
   return hasInAppDownload(id)
-    ? `「${label}」的模型还没下载——去「设置 → 关于与更新 → 按需组件」，在那一行点下载`
-    : `「${label}」这一版没有应用内下载包——把本地模型换回 ${localTtsEngineLabel(LOCAL_TTS_DEFAULT_ENGINE)}，或改用云端档`
+    ? t('ttsEngine.missingModel.download', { label })
+    : t('ttsEngine.missingModel.noPackage', {
+        label,
+        default: localTtsEngineLabel(LOCAL_TTS_DEFAULT_ENGINE),
+      })
 }
 
 /**
  * 「设置 → 关于与更新 → 按需组件」里引擎那一行的标题。
- * 与主进程 electron/main/services/localTtsEngine.ts 的 COMPONENT_ROW_TITLES.engineBinary 同一个字符串：
- * 文案要点名「下哪一行」，点的就得是那一栏真显示出来的名字（改行名时两处一起改）。
+ * 取的是主进程 `electron/main/services/localTtsEngine.ts` 里 `COMPONENT_ROW_TITLES.engineBinary`
+ * 同一个键：文案要点名「下哪一行」，点的就得是那一栏真显示出来的名字。
+ * #256 起那一行本身会跟语言变，所以这里不能再钉一句中文——钉死就等于在英文界面里
+ * 让用户去找一个界面上根本不存在的行。改成函数是为了**取值时才查字典**，不在模块加载时固化。
  */
-export const ENGINE_BINARY_ROW_NAME = '本地配音引擎'
+export function engineBinaryRowName(): string {
+  return t('main.localTts.rowEngine')
+}
 
 /**
  * 引擎二进制不在场时该说的那句话（设置页的提示与配音页的拦截 toast 共用一处口径）。
@@ -99,12 +122,12 @@ export const ENGINE_BINARY_ROW_NAME = '本地配音引擎'
  */
 export function missingBinaryHint(inManifest: boolean | null): string {
   if (inManifest === false) {
-    return '这台机器上还没有引擎二进制，而这一版没有它的下载包——要现在就配音，请改用「云端接口」那一档'
+    return t('ttsEngine.missingBinary.noPackage')
   }
   if (inManifest === true) {
-    return `这台机器上还没有引擎二进制，配音跑不起来——去「设置 → 关于与更新 → 按需组件」的「${ENGINE_BINARY_ROW_NAME}」那一行下载`
+    return t('ttsEngine.missingBinary.download', { row: engineBinaryRowName() })
   }
-  return `这台机器上还没有引擎二进制，配音跑不起来——去「设置 → 关于与更新 → 按需组件」点「检查清单」，再看「${ENGINE_BINARY_ROW_NAME}」那一行（本版有没有包，那一行会写明）`
+  return t('ttsEngine.missingBinary.check', { row: engineBinaryRowName() })
 }
 
 /**
@@ -113,9 +136,9 @@ export function missingBinaryHint(inManifest: boolean | null): string {
  * 但「去按需组件下载」这一句照样不能替他答应下得到。
  */
 export function binaryManifestTag(inManifest: boolean | null): string {
-  if (inManifest === false) return `这一版没有它的下载包，要现在就配音请用「云端接口」那一档`
-  if (inManifest === true) return '这一版有它的下载包'
-  return '本版有没有它的下载包，点那一栏的「检查清单」才知道'
+  if (inManifest === false) return t('ttsEngine.binaryTag.noPackage')
+  if (inManifest === true) return t('ttsEngine.binaryTag.hasPackage')
+  return t('ttsEngine.binaryTag.unknown')
 }
 
 /**
@@ -135,5 +158,5 @@ export function voiceSidOptions(speakers: number, current = ''): string[] {
 
 /** sid 在界面上的那一行叫什么：sid 0 就是「音色 1」 */
 export function voiceSidLabel(sid: string): string {
-  return `音色 ${(Number(sid) || 0) + 1}`
+  return t('ttsEngine.voiceSid', { n: (Number(sid) || 0) + 1 })
 }

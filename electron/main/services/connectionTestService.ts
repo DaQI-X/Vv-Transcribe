@@ -61,6 +61,7 @@ import { appendApiPath } from './apiPath'
 // 相对路径而非 @/ 别名：主进程这条 build 链（vite.config.ts 里 electron 那两项）没有配别名，
 // 用 @/ 会在打包时才炸，tsc 却是过的
 import { formatBytes } from '../../../src/utils/formatBytes'
+import { t, type MessageKey } from '../../../src/i18n/core'
 
 export type TestLevel = 'pass' | 'warn' | 'fail'
 
@@ -142,20 +143,20 @@ const TEST_TIMEOUT_MS = 30_000
 const TTS_TEST_TIMEOUT_MS = 60_000
 
 /** HTTP 状态码 → 用户能照着做的解释。键是常见错误码，其余走兜底文案 */
-const STATUS_HINTS: Record<number, string> = {
-  400: '请求被拒绝，最常见的原因是模型名写错',
-  401: '鉴权失败：API Key 无效、已过期，或该服务不只接受 Bearer 方式',
-  403: 'API Key 有效，但没有访问这个模型/接口的权限',
+const STATUS_HINTS: Record<number, MessageKey> = {
+  400: 'main.conn.hint400',
+  401: 'main.conn.hint401',
+  403: 'main.conn.hint403',
   // 404 的两种成因要分开说：地址填深了（粘了完整端点）和模型名不存在。
   // 旧那句「检查是否填成站点根地址」把方向写反了——根地址才是对的，这次 404 就是这么来的。
   // 1.1.1 起「已经是这条端点」的地址按原话打、不再二次接路径（见 apiPath.appendApiPath），
   // 所以这句不能只说「只该填到根」；最终地址由 httpFail 念出来，对照对方文档即可
-  404: '接口或模型不存在：API Base 那格填到域名根为止就行（形如 https://服务商域名），接口路径由应用自己接上；照对方文档粘完整端点也认；也可能是模型名不存在',
-  405: '这个地址不接受 POST，可能填成了网页地址而不是 API 地址',
-  408: '服务端处理超时',
-  413: '请求体过大（本次只发了 1 秒静音音频，正常不该命中）',
-  422: '参数校验失败：模型名或字段与该服务的期望不一致',
-  429: '被限流：额度用尽或并发过高',
+  404: 'main.conn.hint404',
+  405: 'main.conn.hint405',
+  408: 'main.conn.hint408',
+  413: 'main.conn.hint413',
+  422: 'main.conn.hint422',
+  429: 'main.conn.hint429',
 }
 
 /**
@@ -164,13 +165,13 @@ const STATUS_HINTS: Record<number, string> = {
  * 把最终 URL 念出来，路径拼错这件事当场就能自己看出来；这里绝不带 Key。
  */
 function httpFail(status: number, body: string, url?: string): TestOutcome {
-  const hint = STATUS_HINTS[status] || (status >= 500 ? '服务端正出错，稍后再试' : '服务返回了错误')
+  const hint = STATUS_HINTS[status] ? t(STATUS_HINTS[status]) : (status >= 500 ? t('main.conn.serverBusy') : t('main.conn.serverError'))
   const snippet = body.replace(/\s+/g, ' ').trim().slice(0, 200)
-  const where = url ? `。本次请求打的是 ${url}` : ''
+  const where = url ? t('main.conn.requestUrl', { url }) : ''
   return {
     level: 'fail',
-    title: `服务返回 ${status}`,
-    message: snippet ? `${hint}${where}。服务端的说明：${snippet}` : `${hint}${where}`,
+    title: t('main.conn.httpTitle', { status }),
+    message: snippet ? `${hint}${where}${t('main.conn.serverNote', { snippet })}` : `${hint}${where}`,
   }
 }
 
@@ -187,30 +188,32 @@ function connectFail(err: unknown): TestOutcome {
   // TimeoutError 是 AbortSignal.timeout 到点时抛的那个名字（不是 AbortError），
   // 漏掉它会把一次「等响应等太久」报成「无法建立连接」
   if (e.name === 'AbortError' || e.name === 'TimeoutError' || code.includes('TIMEOUT')) {
-    hint = '连接或等响应超时（转写、校对最长等 30 秒，配音等 60 秒）。地址可能指向了一个不会响应请求的服务，或者网络被拦截'
+    hint = t('main.conn.timeoutHint')
   } else if (code.includes('ENOTFOUND') || code.includes('EAI_AGAIN')) {
-    hint = '域名解析失败。API Base 可能写错了；如果是海外服务，需要开代理或 VPN 后再试'
+    hint = t('main.conn.dnsHint')
   } else if (code.includes('ECONNREFUSED')) {
-    hint = '对方拒绝连接。地址对应的端口上没有服务在监听'
+    hint = t('main.conn.refusedHint')
   } else if (code.includes('ECONNRESET')) {
-    hint = '连接被对方重置。地址可能不是 HTTP 服务，或 TLS 版本不匹配'
+    hint = t('main.conn.resetHint')
   } else if (code.includes('CERT') || code.includes('SSL') || code.includes('SELF_SIGNED')) {
-    hint = 'HTTPS 证书校验不通过。服务可能用了自签证书，或链路被中间设备改写'
+    hint = t('main.conn.tlsHint')
   } else if (code.includes('PROXY') || code.includes('TUNNEL')) {
-    hint = '代理连接失败。应用会沿用系统代理，请确认代理本身可用'
+    hint = t('main.conn.proxyHint')
   } else {
-    hint = '无法建立连接'
+    hint = t('main.conn.noConnect')
   }
 
   logger.warn('ConnTest', 'connect failed', { code, raw })
   // 括号里给原始原因：错误码经常是空的，只剩一句 TypeError 对用户毫无意义
   const label = code || raw
-  return { level: 'fail', title: '连不上这个地址', message: `${hint}（${label}）` }
+  return { level: 'fail', title: t('main.conn.cantConnectTitle'), message: t('main.conn.connectMsg', { hint, label }) }
 }
 
 /** 亚秒级请求显示成「0.0 秒」会像坏了，这种情况下直接给毫秒 */
 function formatLatency(ms: number): string {
-  return ms < 1000 ? `${Math.max(10, Math.round(ms / 10) * 10)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`
+  return ms < 1000
+    ? t('main.conn.latencyMs', { ms: Math.max(10, Math.round(ms / 10) * 10) })
+    : t('main.conn.latencySec', { sec: (ms / 1000).toFixed(1) })
 }
 
 /**
@@ -220,20 +223,20 @@ function formatLatency(ms: number): string {
  * 用户只会当成应用自己不清楚自己在说什么。
  */
 function audioSize(bytes: number): string {
-  return `${formatBytes(bytes)} 音频`
+  return t('main.conn.audioSize', { size: formatBytes(bytes) })
 }
 
 /** 校验地址是否可作为请求前缀；返回 null 表示通过，否则返回该改什么 */
 function invalidBase(base: string): string | null {
-  if (!base) return 'API Base URL 是空的'
+  if (!base) return t('main.conn.baseEmpty')
   let url: URL
   try {
     url = new URL(base)
   } catch {
-    return `API Base URL「${base}」不是一个完整地址，需要带上 https:// 开头`
+    return t('main.conn.baseIncomplete', { base })
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return `API Base URL 只支持 http/https，当前是 ${url.protocol}`
+    return t('main.conn.baseScheme', { scheme: url.protocol })
   }
   return null
 }
@@ -270,28 +273,28 @@ async function checkLocalEngine(): Promise<TestOutcome> {
   if (!detail.ready) {
     return {
       level: 'fail',
-      title: '本地转写引擎不可用',
-      message: detail.error || '引擎没有应答，可点本页的「重启本地引擎」再试，不必退出应用',
+      title: t('main.conn.engineUnavailTitle'),
+      message: detail.error || t('main.conn.engineNoAnswer'),
     }
   }
 
   // 档位只报引擎自己说的，不读设置：这里要说的是「此刻干活用的是哪一档」，
   // 用户表单里刚改还没保存的值不算数，报出来只会让人以为已经生效了
-  const tierNote = detail.loadedModel ? `，当前档位 ${detail.loadedModel}` : ''
+  const tierNote = detail.loadedModel ? t('main.conn.tierNote', { model: detail.loadedModel }) : ''
   const modelNote = detail.modelLoaded
-    ? `模型已在内存中${tierNote}，转写会很快`
-    : '模型还没加载（首次转写时才加载，第一次会慢一些）'
+    ? t('main.conn.modelLoaded', { tierNote })
+    : t('main.conn.modelNotLoaded')
   if (detail.protocol !== null && detail.protocol < 2) {
     return {
       level: 'warn',
-      title: '本地引擎在线，但协议偏旧',
-      message: `引擎协议为 ${detail.protocol}，当前应用期望逐句流式（协议 2）。端口上大概率是上一代引擎的残留，点本页的「重启本地引擎」会自动回收并重开`,
+      title: t('main.conn.oldProtoTitle'),
+      message: t('main.conn.oldProtoMsg', { protocol: detail.protocol }),
     }
   }
   return {
     level: 'pass',
-    title: '本地转写引擎正常',
-    message: `引擎在 ${detail.port} 端口应答正常，${modelNote}`,
+    title: t('main.conn.engineOkTitle'),
+    message: t('main.conn.engineOkMsg', { port: detail.port, modelNote }),
   }
 }
 
@@ -322,13 +325,11 @@ async function testIflytekASR(base: string, values: AsrTestValues): Promise<Test
   if (!appId || !apiKey || !apiSecret) {
     const missing = [!appId && 'AppID', !apiKey && 'APIKey', !apiSecret && 'APISecret']
       .filter((item): item is string => !!item)
-      .join('、')
+      .join(t('main.conn.joinDun'))
     return {
       level: 'fail',
-      title: '还测不了',
-      message:
-        `这一家转写要三样凭据，现在还缺 ${missing}（都在讯飞开放平台那个应用的信息页里）。` +
-        '如果只是在本机转写，把转写模式改回「本地转写」即可，不用填这些',
+      title: t('main.conn.cannotTest'),
+      message: t('main.conn.iflytekMissingCred', { missing }),
     }
   }
 
@@ -347,10 +348,8 @@ async function testIflytekASR(base: string, values: AsrTestValues): Promise<Test
     if ((err as Error)?.name === 'TimeoutError') {
       return {
         level: 'fail',
-        title: '等不到结果',
-        message:
-          `等了 ${Math.round(IFLYTEK_PROBE_TIMEOUT_MS / 60_000)} 分钟，上传或查询这一趟还没回来。` +
-          '地址可能指向了一个不会响应请求的服务，或者网络被拦截（真转写那边最长会等 1 小时）',
+        title: t('main.conn.iflytekWaitTitle'),
+        message: t('main.conn.iflytekTimeoutMsg', { min: Math.round(IFLYTEK_PROBE_TIMEOUT_MS / 60_000) }),
       }
     }
     // TypeError 是 fetch 自己那一层（DNS、拒连、证书…），需要 connectFail 翻成人话；
@@ -358,18 +357,19 @@ async function testIflytekASR(base: string, values: AsrTestValues): Promise<Test
     if (err instanceof TypeError) return connectFail(err)
     const message = err instanceof Error ? err.message : String(err)
     logger.warn('ConnTest', 'iflytek asr probe failed', { message })
-    return { level: 'fail', title: '云端转写没成功', message }
+    return { level: 'fail', title: t('main.conn.cloudFailTitle'), message }
   }
 
   const latencyMs = Date.now() - started
   if (!flow.completed) {
     return {
       level: 'fail',
-      title: '提交了，但等不到结果',
-      message:
-        `${ASR_VENDOR_NAMES.iflytek}收下了这一份（订单号 ${flow.orderId}），` +
-        `查询 ${flow.polls} 次之后对方还在处理，自检到这儿为止。` +
-        '凭据与地址大概率是对的——它已经发得出订单号了；真转写最长会等 1 小时，也可以拿这个订单号去控制台查',
+      title: t('main.conn.submittedTitle'),
+      message: t('main.conn.submittedMsg', {
+        vendor: ASR_VENDOR_NAMES.iflytek,
+        orderId: flow.orderId,
+        polls: flow.polls,
+      }),
     }
   }
 
@@ -384,20 +384,23 @@ async function testIflytekASR(base: string, values: AsrTestValues): Promise<Test
   if (flow.failType !== 0 && flow.failType !== IFLYTEK_FAIL_SILENT) {
     return {
       level: 'fail',
-      title: '这一单没转出结果',
-      message:
-        `${iflytekFailTypeMessage(flow.failType)}（订单号 ${flow.orderId}，耗时 ${formatLatency(latencyMs)}）。` +
-        '地址与凭据是通的——对方已经收下并处理了这一单，卡住的是音频本身',
+      title: t('main.conn.orderNoResultTitle'),
+      message: t('main.conn.orderNoResultMsg', {
+        failType: iflytekFailTypeMessage(flow.failType),
+        orderId: flow.orderId,
+        latency: formatLatency(latencyMs),
+      }),
     }
   }
 
   return {
     level: 'pass',
-    title: '云端转写可用',
-    message:
-      `耗时 ${formatLatency(latencyMs)}（含上传与 ${flow.polls} 次查询，订单号 ${flow.orderId}）。` +
-      '地址、AppID、APIKey、APISecret 都通，签名也被对方认下了。' +
-      '这一家收长音频要排队等：真转写时进度条会停在「已提交，等对方出结果」那一段，不是卡住了',
+    title: t('main.conn.cloudOkTitle'),
+    message: t('main.conn.cloudOkMsg', {
+      latency: formatLatency(latencyMs),
+      polls: flow.polls,
+      orderId: flow.orderId,
+    }),
   }
 }
 
@@ -406,7 +409,7 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
 
   const base = normalizeApiBase(values.apiBase)
   const baseProblem = invalidBase(base)
-  if (baseProblem) return { level: 'fail', title: '还测不了', message: baseProblem }
+  if (baseProblem) return { level: 'fail', title: t('main.conn.cannotTest'), message: baseProblem }
 
   const vendor = normalizeAsrVendor(values.vendor)
   // 讯飞那一档从这儿分出去：它不发 multipart，凭据也不止一把（见 testIflytekASR）
@@ -415,8 +418,8 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
   if (!values.apiKey.trim()) {
     return {
       level: 'fail',
-      title: '还测不了',
-      message: '云端转写需要 API Key。如果只是在本机转写，把转写模式改回「本地转写」即可，不用填这些',
+      title: t('main.conn.cannotTest'),
+      message: t('main.conn.asrNeedKey'),
     }
   }
 
@@ -458,7 +461,7 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
   if (!response.ok) return httpFail(response.status, await response.text().catch(() => ''), shape.url)
 
   const originNote = usedDefault
-    ? `（模型留空，本次用的是${ASR_VENDOR_NAMES[vendor]}的默认值 ${model}）`
+    ? t('main.conn.vendorDefault', { vendor: ASR_VENDOR_NAMES[vendor], model })
     : ''
 
   let read: AsrReadResult
@@ -468,13 +471,13 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
     if (err instanceof SyntaxError) {
       return {
         level: 'fail',
-        title: '返回的不是 JSON',
-        message: `接口 200 但响应体无法解析成 JSON，这个地址大概率不是 ${ASR_VENDOR_NAMES[vendor]} 的转写接口`,
+        title: t('main.conn.notJsonTitle'),
+        message: t('main.conn.asrNotJsonMsg', { vendor: ASR_VENDOR_NAMES[vendor] }),
       }
     }
     const message = err instanceof Error ? err.message : String(err)
     logger.warn('ConnTest', 'cloud asr probe failed', { vendor, model, message })
-    return { level: 'fail', title: '云端转写没成功', message }
+    return { level: 'fail', title: t('main.conn.cloudFailTitle'), message }
   }
 
   logger.info('ConnTest', 'cloud asr probe done', {
@@ -487,8 +490,8 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
   if (read.text === null) {
     return {
       level: 'fail',
-      title: '响应结构不对',
-      message: `没有拿到 text 字段，这个服务的返回格式和 ${ASR_VENDOR_NAMES[vendor]} 的转写接口不一致，转写结果无法解析`,
+      title: t('main.conn.badShapeTitle'),
+      message: t('main.conn.badShapeMsg', { vendor: ASR_VENDOR_NAMES[vendor] }),
     }
   }
 
@@ -501,22 +504,20 @@ export async function testASRConfig(values: AsrTestValues): Promise<TestOutcome>
     if (vendor === 'minimax') {
       return {
         level: 'pass',
-        title: '云端转写可用',
-        message:
-          `${originNote}耗时 ${formatLatency(latencyMs)}，地址、Key 和模型「${model}」都通。` +
-          '分段时间戳这次没验到：这一家对没听出字的样本直接不返回 segments，真实转写里再看',
+        title: t('main.conn.cloudOkTitle'),
+        message: t('main.conn.minimaxPassMsg', { originNote, latency: formatLatency(latencyMs), model }),
       }
     }
     return {
       level: 'warn',
-      title: '能转写，但不返回分段时间戳',
-      message: `${originNote}耗时 ${formatLatency(latencyMs)}。这个服务忽略了分段粒度，字幕会整条压在时间 0 上、播放器逐句高亮也会失效，建议换成支持分段的服务（如 whisper-1）`,
+      title: t('main.conn.noSegTitle'),
+      message: t('main.conn.noSegMsg', { originNote, latency: formatLatency(latencyMs) }),
     }
   }
   return {
     level: 'pass',
-    title: '云端转写可用',
-    message: `${originNote}耗时 ${formatLatency(latencyMs)}，模型「${model}」存在且能返回分段时间戳`,
+    title: t('main.conn.cloudOkTitle'),
+    message: t('main.conn.asrPassMsg', { originNote, latency: formatLatency(latencyMs), model }),
   }
 }
 
@@ -526,12 +527,12 @@ const AI_PROBE_TEXT = '今天天气绝常好，我们一起去公圆散步。'
 export async function testAIConfig(values: AITestValues): Promise<TestOutcome> {
   const base = normalizeApiBase(values.apiBase)
   const baseProblem = invalidBase(base)
-  if (baseProblem) return { level: 'fail', title: '还测不了', message: baseProblem }
-  if (!values.apiKey.trim()) return { level: 'fail', title: '还测不了', message: 'AI 校对需要 API Key 才能调用' }
+  if (baseProblem) return { level: 'fail', title: t('main.conn.cannotTest'), message: baseProblem }
+  if (!values.apiKey.trim()) return { level: 'fail', title: t('main.conn.cannotTest'), message: t('main.conn.aiNeedKey') }
 
   const model = values.model.trim() || 'gpt-4o-mini'
   const usedDefault = !values.model.trim()
-  const originNote = usedDefault ? '（模型留空，本次用的是默认值 gpt-4o-mini）' : ''
+  const originNote = usedDefault ? t('main.conn.aiDefaultNote') : ''
 
   const started = Date.now()
   const chatUrl = appendApiPath(base, AI_CHAT_PATH)
@@ -560,15 +561,15 @@ export async function testAIConfig(values: AITestValues): Promise<TestOutcome> {
     choices?: Array<{ message?: { content?: unknown } }>
   } | null
   if (!data) {
-    return { level: 'fail', title: '返回的不是 JSON', message: '接口 200 但响应体无法解析，这个地址可能不是 OpenAI 兼容接口' }
+    return { level: 'fail', title: t('main.conn.notJsonTitle'), message: t('main.conn.aiNotJsonMsg') }
   }
 
   const content = data.choices?.[0]?.message?.content
   if (typeof content !== 'string' || !content.trim()) {
     return {
       level: 'fail',
-      title: '没有返回内容',
-      message: `耗时 ${formatLatency(latencyMs)}，但 choices[0].message.content 是空的。这类服务通常需要换模型名，或不接受 response_format=json_object`,
+      title: t('main.conn.aiEmptyTitle'),
+      message: t('main.conn.aiEmptyMsg', { latency: formatLatency(latencyMs) }),
     }
   }
 
@@ -580,16 +581,16 @@ export async function testAIConfig(values: AITestValues): Promise<TestOutcome> {
   } catch {
     return {
       level: 'fail',
-      title: '这个模型不遵守输出格式',
-      message: `接口能通，但它没有按要求只返回 JSON（开头是「${content.trim().replace(/\s+/g, ' ').slice(0, 40)}」）。校对结果会解析失败，建议换 gpt-4o-mini / deepseek-chat 这类支持 json_object 的模型`,
+      title: t('main.conn.aiFormatTitle'),
+      message: t('main.conn.aiFormatMsg', { head: content.trim().replace(/\s+/g, ' ').slice(0, 40) }),
     }
   }
 
   if (typeof parsed.corrected !== 'string' || !Array.isArray(parsed.changes)) {
     return {
       level: 'fail',
-      title: '返回的 JSON 结构不对',
-      message: '需要同时包含 corrected（字符串）和 changes（数组），实际返回的字段是 ' + (Object.keys(parsed).join('、') || '空对象'),
+      title: t('main.conn.aiStructTitle'),
+      message: t('main.conn.aiStructMsg', { fields: Object.keys(parsed).join(t('main.conn.joinDun')) || t('main.conn.aiNoFields') }),
     }
   }
 
@@ -597,14 +598,14 @@ export async function testAIConfig(values: AITestValues): Promise<TestOutcome> {
   if (!fixedSomething) {
     return {
       level: 'warn',
-      title: '接口可用，但没改对该改的字',
-      message: `${originNote}耗时 ${formatLatency(latencyMs)}。格式正确，但示例句里的「绝常」「公圆」它都原样留着，这个模型的中文校对能力可能偏弱，建议先小段试用再上正式稿`,
+      title: t('main.conn.aiFixedTitle'),
+      message: t('main.conn.aiFixedMsg', { originNote, latency: formatLatency(latencyMs) }),
     }
   }
   return {
     level: 'pass',
-    title: 'AI 校对可用',
-    message: `${originNote}耗时 ${formatLatency(latencyMs)}，输出格式正确，示例句里的同音错字也改对了`,
+    title: t('main.conn.aiPassTitle'),
+    message: t('main.conn.aiPassMsg', { originNote, latency: formatLatency(latencyMs) }),
   }
 }
 
@@ -623,9 +624,8 @@ async function testLocalTTS(rawEngine: unknown, rawVoice: string): Promise<TestO
   if (hasActiveTTSSynthesis()) {
     return {
       level: 'fail',
-      title: '现在不能测',
-      message: '有一批配音正在逐段合成。等它跑完（或先在配音页取消这一批）再测，' +
-        '否则这边会把正在用的引擎换掉，剩下的段落全部失败',
+      title: t('main.conn.localBusyTitle'),
+      message: t('main.conn.localBusyMsg'),
     }
   }
   const engine = normalizeLocalTtsEngine(rawEngine)
@@ -637,8 +637,8 @@ async function testLocalTTS(rawEngine: unknown, rawVoice: string): Promise<TestO
     // false＝那一行收着按钮，就不说「去下载」，给的是换回云端档这条出路。
     return {
       level: 'fail',
-      title: '本地配音组件还没下载',
-      message: missingComponentsMessage(engine, status.binaryPresent, status.modelPresent, engineBinaryInManifest(), '下完再测'),
+      title: t('main.conn.localMissingTitle'),
+      message: missingComponentsMessage(engine, status.binaryPresent, status.modelPresent, engineBinaryInManifest(), t('main.conn.tailTestAfter')),
     }
   }
 
@@ -650,8 +650,8 @@ async function testLocalTTS(rawEngine: unknown, rawVoice: string): Promise<TestO
   if (sid === null) {
     return {
       level: 'fail',
-      title: '还测不了',
-      message: `本地配音的音色要选配音页「音色」里的一项，当前是「${rawVoice.trim()}」。设置页从 1.1.0 起没有这一格了，请到配音页那一格重选一个编号`,
+      title: t('main.conn.cannotTest'),
+      message: t('main.conn.localVoiceBad', { voice: rawVoice.trim() }),
     }
   }
 
@@ -663,18 +663,19 @@ async function testLocalTTS(rawEngine: unknown, rawVoice: string): Promise<TestO
     const latencyMs = Date.now() - started
     logger.info('ConnTest', 'local tts probe done', { engine, sid, latencyMs, bytes: clip.bytes })
     // 时长读不出来时不报「0.0 秒」：那看起来像坏了，而真实情况只是引擎没回 X-Vv-Duration
-    const sizeNote = clip.duration > 0 ? `${clip.duration.toFixed(1)} 秒、${audioSize(clip.bytes)}` : audioSize(clip.bytes)
+    const sizeNote = clip.duration > 0 ? t('main.conn.durSize', { sec: clip.duration.toFixed(1), size: audioSize(clip.bytes) }) : audioSize(clip.bytes)
     // 档位名与音色编号都按界面上的叫法给：sherpa 的 sid 从 0 数起、用户在配音页「音色」里从 1 数起，
     // 这里若直出「音色 0」，看着就像跟下拉里选的那一个对不上。
+    const voiceDesc = `${COMPONENT_ROW_TITLES.models[engine].name}${t('main.conn.dotVoice', { voice: t('main.conn.voiceIdx', { n: sid + 1 }) })}`
     return {
       level: 'pass',
-      title: '本地配音可用',
-      message: `耗时 ${formatLatency(latencyMs)}，用「${COMPONENT_ROW_TITLES.models[engine].name} · 音色 ${sid + 1}」合成出 ${sizeNote}（首次启动含引擎解包，之后会快很多）。本地档不花钱、不走网络`,
+      title: t('main.conn.localPassTitle'),
+      message: t('main.conn.localPassMsg', { latency: formatLatency(latencyMs), voiceDesc, size: sizeNote }),
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     logger.warn('ConnTest', 'local tts probe failed', { engine, sid, message })
-    return { level: 'fail', title: '本地配音跑不通', message }
+    return { level: 'fail', title: t('main.conn.localFailTitle'), message }
   } finally {
     await rm(probeDir, { recursive: true, force: true }).catch(() => {})
   }
@@ -696,9 +697,9 @@ export async function testTTSConfig(values: TTSTestValues): Promise<TestOutcome>
   const vendor = normalizeTtsVendor(values.provider)
   const base = normalizeApiBase(values.apiBase)
   const baseProblem = invalidBase(base)
-  if (baseProblem) return { level: 'fail', title: '还测不了', message: baseProblem }
+  if (baseProblem) return { level: 'fail', title: t('main.conn.cannotTest'), message: baseProblem }
   if (!values.apiKey.trim()) {
-    return { level: 'fail', title: '还测不了', message: '配音需要 API Key 才能调用' }
+    return { level: 'fail', title: t('main.conn.cannotTest'), message: t('main.conn.ttsNeedKey') }
   }
 
   // 模型不替用户猜，空着就是没配；音色看不选的那一家（下面按 vendorNeedsVoice 分叉）。
@@ -721,24 +722,19 @@ export async function testTTSConfig(values: TTSTestValues): Promise<TestOutcome>
   const defaultResourceId = TTS_VENDOR_RESOURCE_ID[vendor] ?? ''
   const usedResourceId = formResourceId || defaultResourceId
   const resourceSubstituted = !formResourceId && !!defaultResourceId
-  const resourceNote = resourceSubstituted
-    ? `（资源编号「${defaultResourceId}」是这一家的文档默认值，那一格留空时应用发的是它）`
-    : ''
+  const resourceNote = resourceSubstituted ? t('main.conn.resourceNote', { id: defaultResourceId }) : ''
   if (ttsVendorNeedsModel(vendor) && !model) {
     return {
       level: 'fail',
-      title: '还测不了',
-      message: `配音模型还没填。${TTS_VENDOR_NAMES[vendor]} 收的是它自己的配音模型 id，` +
-        '拿校对的 chat 模型去调会被直接拒；填在「设置 → 配音配置」里当前使用那一条的「配音模型」那一格',
+      title: t('main.conn.cannotTest'),
+      message: t('main.conn.ttsModelMissing', { vendor: TTS_VENDOR_NAMES[vendor] }),
     }
   }
   if (ttsVendorNeedsVoice(vendor) && !usedVoice) {
     return {
       level: 'fail',
-      title: '这一页测不了这一家',
-      message: `${TTS_VENDOR_NAMES[vendor]} 必须有音色才出声，而设置这一页没有音色格，` +
-        `应用也不替你猜一个没有出处的音色 id。要验这一套的地址、Key 和模型，` +
-        '去字幕配音页的「音色」那一格填一个（以对方文档为准）再点「试听」——那一次用的就是这套方案',
+      title: t('main.conn.ttsNoVoiceTitle'),
+      message: t('main.conn.ttsNoVoiceMsg', { vendor: TTS_VENDOR_NAMES[vendor] }),
     }
   }
 
@@ -778,9 +774,9 @@ export async function testTTSConfig(values: TTSTestValues): Promise<TestOutcome>
     // 这个 id 是应用补的、不是用户填的，不点名就会让人去配音页改一个本来就没错的音色
     return {
       level: 'fail',
-      title: '配音接口没出声',
+      title: t('main.conn.ttsSilentTitle'),
       message: message +
-        (voiceSubstituted ? `（本次的音色「${probeVoice}」是应用补的，不是你填的那一个）` : '') +
+        (voiceSubstituted ? t('main.conn.voiceSubNote', { voice: probeVoice }) : '') +
         resourceNote,
     }
   }
@@ -789,9 +785,9 @@ export async function testTTSConfig(values: TTSTestValues): Promise<TestOutcome>
   if (bytes === 0) {
     return {
       level: 'fail',
-      title: '接口没返回音频',
-      message: `耗时 ${formatLatency(latencyMs)}，body 是 0 字节。模型名或音色 id 很可能不被这家支持，以服务商文档为准` +
-        (voiceSubstituted ? `（音色「${probeVoice}」是应用补的，这一格在设置里没有入口，不用去配音页找它改）` : '') +
+      title: t('main.conn.ttsZeroTitle'),
+      message: t('main.conn.ttsZeroMsg', { latency: formatLatency(latencyMs) }) +
+        (voiceSubstituted ? t('main.conn.voiceSubNote2', { voice: probeVoice }) : '') +
         resourceNote,
     }
   }
@@ -806,17 +802,20 @@ export async function testTTSConfig(values: TTSTestValues): Promise<TestOutcome>
   })
   return {
     level: 'pass',
-    title: '配音接口可用',
+    title: t('main.conn.ttsPassTitle'),
     // 没带音色时不能写成「tts-1 · 」：那一串看着像音色被吃了，而这一档本来就没指定音色。
     // 豆包同理不收模型（见 ttsVendorNeedsModel），空模型也不能念成「用「 · 音色」」
-    message: `耗时 ${formatLatency(latencyMs)}，用「${model || '未指定模型'}${usedVoice ? ` · ${usedVoice}` : '（未指定音色）'}」` +
-      `合成出 ${audioSize(bytes)}${audio.note ? `（${audio.note}）` : ''}。` +
+    message: t('main.conn.ttsPassMsg', {
+      latency: formatLatency(latencyMs),
+      modelVoice: `${model || t('main.conn.unspecModel')}${usedVoice ? t('main.conn.dotVoice', { voice: usedVoice }) : t('main.conn.unspecVoice')}`,
+      size: audioSize(bytes),
+      note: audio.note ? t('main.conn.noteParen', { note: audio.note }) : '',
       // 补来的音色只证明「这一家认这个 id、这条端点能出声」，不证明用户自己填的那个听得到——
       // 那句要到配音页点「试听」才算，别说成「这一套全都通了」
-      (voiceSubstituted
-        ? `这次用的是${TTS_VENDOR_NAMES[vendor]}的系统音色「${probeVoice}」（实测能用那一个），设置这一页没有音色格；`
-        : '') +
-      resourceNote +
-      '本次只合成一句，按字符计费的接口上这是最小的一笔',
+      subNote: voiceSubstituted
+        ? t('main.conn.systemVoiceNote', { vendor: TTS_VENDOR_NAMES[vendor], voice: probeVoice })
+        : '',
+      resourceNote,
+    }),
   }
 }

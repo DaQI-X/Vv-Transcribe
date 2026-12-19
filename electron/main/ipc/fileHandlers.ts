@@ -22,6 +22,8 @@ import {
 import { extractTextFromFile } from '../services/referenceParser'
 import { logger } from '../services/logger'
 import { logsDir, userDataRoot } from '../services/userDataStore'
+// 相对路径引 core：对话框 filters 的名字与这几句 error 都是用户看得见的（#256）。
+import { t } from '../../../src/i18n/core'
 import { failOkError, failSuccessError, ipcHandle } from './guard'
 
 /**
@@ -69,7 +71,7 @@ export function registerFileHandlers() {
         properties: ['openFile'],
         filters: [
           {
-            name: '音视频文件',
+            name: t('main.misc.filterAv'),
             extensions: ALLOWED_EXTENSIONS.map((ext) => ext.slice(1)),
           },
         ],
@@ -140,7 +142,7 @@ export function registerFileHandlers() {
         logger.serviceError('FileHandlers', 'extractAudio', err)
         return {
           success: false,
-          error: err instanceof Error ? err.message : '音频提取失败',
+          error: err instanceof Error ? err.message : t('main.misc.extractFail'),
         }
       }
     },
@@ -172,7 +174,7 @@ export function registerFileHandlers() {
         logger.serviceError('FileHandlers', 'probeAudio', err)
         return {
           success: false,
-          error: err instanceof Error ? err.message : '无法读取音频信息',
+          error: err instanceof Error ? err.message : t('main.misc.probeFail'),
         }
       }
     },
@@ -193,7 +195,7 @@ export function registerFileHandlers() {
         return result
       } catch (err) {
         logger.serviceError('FileHandlers', 'resolveMedia', err)
-        return { success: false, error: err instanceof Error ? err.message : '链接解析失败' }
+        return { success: false, error: err instanceof Error ? err.message : t('main.misc.resolveFail') }
       }
     },
     failSuccessError
@@ -226,7 +228,7 @@ export function registerFileHandlers() {
         return result
       } catch (err) {
         logger.serviceError('FileHandlers', 'downloadMedia', err)
-        return { success: false, error: err instanceof Error ? err.message : '下载失败' }
+        return { success: false, error: err instanceof Error ? err.message : t('main.misc.downloadFail') }
       }
     },
     // canceled 不给：下载是在这里失败的，不是用户停的——界面会把「已取消」那一态收起来
@@ -259,7 +261,7 @@ export function registerFileHandlers() {
         return await saveMediaFileAs(sessionId)
       } catch (err) {
         logger.serviceError('FileHandlers', 'saveMediaAs', err)
-        return { success: false, error: err instanceof Error ? err.message : '保存失败' }
+        return { success: false, error: err instanceof Error ? err.message : t('main.misc.saveFail') }
       }
     },
     failSuccessError
@@ -272,7 +274,7 @@ export function registerFileHandlers() {
       const result = await dialog.showOpenDialog({
         properties: ['openFile'],
         filters: [
-          { name: '参考文稿', extensions: ['txt', 'md', 'srt', 'docx', 'pdf'] },
+          { name: t('main.misc.filterReference'), extensions: ['txt', 'md', 'srt', 'docx', 'pdf'] },
         ],
       })
       if (result.canceled || result.filePaths.length === 0) {
@@ -296,7 +298,7 @@ export function registerFileHandlers() {
       const ext = extname(safeName).slice(1).toLowerCase()
       const result = await dialog.showSaveDialog({
         defaultPath: safeName,
-        filters: [{ name: '转写文本', extensions: [ext || 'txt'] }],
+        filters: [{ name: t('main.misc.filterTranscript'), extensions: [ext || 'txt'] }],
       })
       if (result.canceled || !result.filePath) {
         logger.userAction('Export cancelled', { name: safeName })
@@ -314,7 +316,7 @@ export function registerFileHandlers() {
         logger.serviceError('FileHandlers', 'saveText', err)
         return {
           success: false,
-          error: err instanceof Error ? err.message : '写入文件失败',
+          error: err instanceof Error ? err.message : t('main.misc.writeFail'),
         }
       }
     },

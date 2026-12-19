@@ -25,6 +25,7 @@ import {
 } from '@/utils/timelineEdit'
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu'
 import { toast } from '@/components/ui/Toast'
+import { useI18n } from '@/i18n'
 import { DiffPanel } from './DiffPanel'
 
 interface SegmentRowProps {
@@ -50,6 +51,7 @@ type Strip = 'time' | 'delete' | null
  * 拒掉的时候不关这条：那句错误里点名了上限是多少秒、要先改哪一段，用户往往就地就能把数改对。
  */
 function SegmentTimeEditor({ segment, onClose }: { segment: TranscriptionSegment; onClose: () => void }) {
+  const { t } = useI18n()
   const { segments, setSegments } = useTranscriptionStore()
   const [start, setStart] = useState(formatSeconds(segment.startTime))
   const [end, setEnd] = useState(formatSeconds(segment.endTime))
@@ -91,7 +93,7 @@ function SegmentTimeEditor({ segment, onClose }: { segment: TranscriptionSegment
   return (
     <div className="time-editor" onKeyDown={(event) => event.key === 'Escape' && onClose()}>
       <div className="time-editor__field">
-        <span className="time-editor__label">起（秒）</span>
+        <span className="time-editor__label">{t('home.segment.startSec')}</span>
         <input
           ref={startRef}
           className="time-editor__input"
@@ -100,11 +102,11 @@ function SegmentTimeEditor({ segment, onClose }: { segment: TranscriptionSegment
           onKeyDown={onKeyDown}
         />
         <button className="time-editor__capture" onClick={() => takePlayhead('start')}>
-          取播放位置
+          {t('home.segment.takePlayhead')}
         </button>
       </div>
       <div className="time-editor__field">
-        <span className="time-editor__label">止（秒）</span>
+        <span className="time-editor__label">{t('home.segment.endSec')}</span>
         <input
           className="time-editor__input"
           value={end}
@@ -112,20 +114,20 @@ function SegmentTimeEditor({ segment, onClose }: { segment: TranscriptionSegment
           onKeyDown={onKeyDown}
         />
         <button className="time-editor__capture" onClick={() => takePlayhead('end')}>
-          取播放位置
+          {t('home.segment.takePlayhead')}
         </button>
       </div>
       <div className="time-editor__foot">
         <span className="time-editor__readout">
           {readStart === null || readEnd === null
-            ? '两格都得填数字才生效'
-            : `界面读数 ${formatTime(readStart)} → ${formatTime(readEnd)}`}
+            ? t('home.segment.needNumbers')
+            : t('home.segment.readout', { start: formatTime(readStart), end: formatTime(readEnd) })}
         </span>
         <button className="time-editor__capture" onClick={onClose}>
-          取消
+          {t('home.action.cancel')}
         </button>
         <button className="time-editor__save" onClick={save}>
-          保存
+          {t('home.segment.save')}
         </button>
       </div>
     </div>
@@ -147,6 +149,7 @@ function SegmentDeleteConfirm({
   hole: { start: number; end: number } | null
   onClose: () => void
 }) {
+  const { t } = useI18n()
   const { segments, setSegments } = useTranscriptionStore()
 
   const remove = () => {
@@ -163,18 +166,19 @@ function SegmentDeleteConfirm({
   return (
     <div className="time-editor" onKeyDown={(event) => event.key === 'Escape' && onClose()}>
       <p className="segment-structure__note">
-        删掉这一行只删它自己
         {hole
-          ? `：${formatSeconds(hole.start)}–${formatSeconds(hole.end)} 秒会留成空档，后面的行不往前挪。要整条轴往前挪，用工具条上那颗「轴偏移」`
-          : '，后面的行不往前挪'}
-        。
+          ? t('home.segment.deleteHole', {
+              start: formatSeconds(hole.start),
+              end: formatSeconds(hole.end),
+            })
+          : t('home.segment.deletePlain')}
       </p>
       <div className="time-editor__foot">
         <button className="time-editor__capture" onClick={onClose}>
-          取消
+          {t('home.action.cancel')}
         </button>
         <button className="segment-structure__danger" onClick={remove}>
-          删除这一段
+          {t('home.segment.deleteThis')}
         </button>
       </div>
     </div>
@@ -182,6 +186,7 @@ function SegmentDeleteConfirm({
 }
 
 export function SegmentRow({ segment, isActive, onClick, diff, onAccept, diffMode }: SegmentRowProps) {
+  const { t } = useI18n()
   const { segments, setSegments, updateSegment } = useTranscriptionStore()
   const [strip, setStrip] = useState<Strip>(null)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
@@ -242,12 +247,12 @@ export function SegmentRow({ segment, isActive, onClick, diff, onAccept, diffMod
   }
 
   const menuItems: ContextMenuItem[] = [
-    { label: '改这一段的起止', onSelect: () => setStrip('time') },
-    { label: '起点设为播放位置', onSelect: () => setBoundaryFromPlayhead('start') },
-    { label: '止点设为播放位置', onSelect: () => setBoundaryFromPlayhead('end') },
-    { label: '从光标处拆开', onSelect: splitAtCaret },
-    { label: '与下一段合并', onSelect: mergeNext, disabled: !next },
-    { label: '删除这一段', onSelect: () => setStrip('delete') },
+    { label: t('home.segment.menuEditTimes'), onSelect: () => setStrip('time') },
+    { label: t('home.segment.menuSetStart'), onSelect: () => setBoundaryFromPlayhead('start') },
+    { label: t('home.segment.menuSetEnd'), onSelect: () => setBoundaryFromPlayhead('end') },
+    { label: t('home.segment.menuSplit'), onSelect: splitAtCaret },
+    { label: t('home.segment.menuMerge'), onSelect: mergeNext, disabled: !next },
+    { label: t('home.segment.deleteThis'), onSelect: () => setStrip('delete') },
   ]
 
   return (
@@ -269,7 +274,7 @@ export function SegmentRow({ segment, isActive, onClick, diff, onAccept, diffMod
           setStrip('time')
         }}
       >
-        <span className="segment-row__time-text" title="双击改这一段的起止时间（或右键这一行）">
+        <span className="segment-row__time-text" title={t('home.segment.timeTip')}>
           {formatTime(segment.startTime)}
         </span>
       </div>

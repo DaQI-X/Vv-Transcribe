@@ -10,6 +10,7 @@
  */
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { toast } from '@/components/ui/Toast'
+import { t } from '@/i18n'
 
 /**
  * 同一个错误反复出现时只说一次。判重必须连日志一起挡：一个在动画帧里抛错的坏组件
@@ -26,6 +27,14 @@ function shouldReport(message: string): boolean {
   return true
 }
 
+/**
+ * 送进 app.log 的那几句写死中文：它们是排查时的 grep 关键字（用户发来的日志横跨多种界面语言，
+ * 换语言等于换关键字）。给人看的那一句走字典，见下面 `report` 的 `shown`。
+ */
+const UNCAUGHT_LOG = '界面里抛出了一个未捕获的异常'
+const STEP_LOG_PREFIX = '界面里有一步没跑完：'
+const NO_REASON_LOG = '未提供原因'
+
 function sendToMain(message: string, stack: string) {
   const api = getElectronAPI()
   // 渲染层的错误一律由这一层落日志：出错时组件里那套 frontendLogger 未必已经接上 IPC
@@ -34,13 +43,17 @@ function sendToMain(message: string, stack: string) {
   })
 }
 
-function report(message: string, stack: string) {
+/**
+ * `message` 是落进 app.log 那一行，`shown` 是弹给人看的那一句；默认同文，只在两者要分叉时传第二个。
+ * 分叉的理由见下面两个调用点：日志行的关键字得跟着历史 grep 走，界面那句得跟着当前语言走。
+ */
+function report(message: string, stack: string, shown = message) {
   if (!shouldReport(message)) return
   sendToMain(message, stack)
   toast.error(
-    `界面出了个错：${message}。已记进日志，反复出现请把日志发给开发者`,
+    t('home.watch.crash', { message: shown }),
     8000,
-    { label: '打开日志文件夹', onClick: () => void getElectronAPI()?.openLogDirectory() },
+    { label: t('home.watch.openLogFolder'), onClick: () => void getElectronAPI()?.openLogDirectory() },
   )
 }
 
@@ -54,14 +67,20 @@ export function installRendererErrorWatch(): () => void {
     // 图片/音频这类资源加载失败也走 window 的 error，但它没有 event.error，
     // 而且播放器早就有自己的失败提示，这里再弹一条只会重复
     if (!event.error) return
-    report(event.message || '界面里抛出了一个未捕获的异常', event.error.stack ?? '')
+    // `event.message` 是运行时给的（`TypeError: ...`），本身与界面语言无关；只有它为空时那句兜底话术
+    // 是我们自己写的。所以中文原句继续送日志（历史 grep 靠它），界面那一站换成本地语言的版本（#256）
+    report(event.message || UNCAUGHT_LOG, event.error.stack ?? '', event.message || t('home.watch.uncaught'))
   }
 
   const onRejection = (event: PromiseRejectionEvent) => {
     const reason = event.reason
-    const message =
+    const detail =
       reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : JSON.stringify(reason)
-    report(`界面里有一步没跑完：${message || '未提供原因'}`, reason instanceof Error ? (reason.stack ?? '') : '')
+    report(
+      `${STEP_LOG_PREFIX}${detail || NO_REASON_LOG}`,
+      reason instanceof Error ? (reason.stack ?? '') : '',
+      t('home.watch.stepFailed', { message: detail || t('home.watch.noReason') }),
+    )
   }
 
   // 主进程兜底推来的一句话：它只在渲染进程还活着时才用这条通道（界面没了它只能弹系统对话框）。

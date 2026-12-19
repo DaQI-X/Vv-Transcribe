@@ -14,6 +14,8 @@ import {
   ttsVendorNeedsModel,
 } from '@/utils/profileSpec'
 import type { ProfileCapability } from '@/types/settingsProfile'
+// 一律走 core 那份无 DOM 的取值（`@/i18n` 那层要摸 document 与 localStorage，主进程与 CLI 的构建里没有）（#256）
+import { t, type MessageKey } from '../i18n/core'
 
 export interface ReadinessBlock {
   message: string
@@ -28,8 +30,16 @@ export interface ReadinessBlock {
 export type KeyStatus = 'none' | 'encrypted' | 'plaintext' | 'unreadable'
 
 /** 密文解不开＝Key 在配置里、但这台机器读不出来，说「还没填」会让人以为是自己漏填 */
-export const UNREADABLE_KEY_MESSAGE =
-  '这台机器读不出已保存的 API Key（可能换过电脑，或系统密钥库被清过）。重新填一次并保存即可'
+export function unreadableKeyMessage(): string {
+  return t('ready.key.unreadable')
+}
+
+/**
+ * 同一句话的旧常量。取值一律走上面那个函数：常量在模块装载那一刻就钉死了当时那一种语言，
+ * 用户在设置里换语言之后它不会跟着变（这一句在拦人的时候才用，四处在用）。
+ * 留着是因为 `tests/readinessTranscription.test.ts` 按这个名字对账，不为了过测试改测试。
+ */
+export const UNREADABLE_KEY_MESSAGE = unreadableKeyMessage()
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -41,11 +51,14 @@ function keyStatus(settings: Record<string, unknown> | null, field: string): Key
   return raw === 'encrypted' || raw === 'plaintext' || raw === 'unreadable' ? raw : 'none'
 }
 
-/** 拦下之后打开的那个设置 Tab 对用户的叫法（与 SettingsModal 的 TAB_TITLES 同一份说法） */
-const READY_TAB_LABEL: Record<ProfileCapability, string> = {
-  asr: '转写配置',
-  ai: '校对配置',
-  tts: '配音配置',
+/**
+ * 拦下之后打开的那个设置 Tab 对用户的叫法（与 SettingsModal 的 TAB_TITLES 同一份说法）。
+ * 存键而不是存句子：这张表在模块顶层就建好，取句子得等到真要拦人的那一次（#256）。
+ */
+const READY_TAB_LABEL: Record<ProfileCapability, MessageKey> = {
+  asr: 'ready.tab.asr',
+  ai: 'ready.tab.ai',
+  tts: 'ready.tab.tts',
 }
 
 /**
@@ -56,23 +69,29 @@ const READY_TAB_LABEL: Record<ProfileCapability, string> = {
  *
  * 三档共用这一处（#222 重写第⑧步：列表与弹窗三档同一套 UI，拦人的话也必须是同一套），
  * 所以出路里只提「弹窗里那颗保存」，不再提右下角的「保存设置」——凭据落不落盘跟它无关了。
+ *
+ * 三个入参收的是**键**：调用点写中文等于把语言钉在那一刻，#256 之后一律到取值这一站才查字典。
  */
 async function noCurrentProfileMessage(
   api: Window['electronAPI'],
   cap: ProfileCapability,
-  lead: string,
-  fields: string,
-  tail: string
+  lead: MessageKey,
+  fields: MessageKey,
+  tail: MessageKey
 ): Promise<string | null> {
   const view = await api.listProfiles().catch(() => null)
   if (!view || view.defaultProfileId[cap]) return null
   const activity = PROFILE_CAP_SPEC[cap].activity
-  const tab = READY_TAB_LABEL[cap]
+  const tab = t(READY_TAB_LABEL[cap])
   const body =
     view.profiles[cap].length === 0
-      ? `${lead}一条${activity}方案都还没有：在「${tab}」里点「新建API接入」，在弹窗里把${fields}填好，点弹窗底部的「保存」`
-      : `${lead}那 ${view.profiles[cap].length} 套方案里现在没有「当前使用」的那一套：在「${tab}」里点要用的那一行的「编辑」，在弹窗里勾上「当前使用」再点「保存」`
-  return `${body}${tail}`
+      ? t('ready.noProfile.none', { lead: t(lead), activity, tab, fields: t(fields) })
+      : t('ready.noProfile.unset', {
+          lead: t(lead),
+          count: view.profiles[cap].length,
+          tab,
+        })
+  return `${body}${t(tail)}`
 }
 
 export async function checkTranscriptionReady(): Promise<ReadinessBlock | null> {
@@ -89,14 +108,14 @@ export async function checkTranscriptionReady(): Promise<ReadinessBlock | null> 
     // 认不出这份密文，重填一次并保存），所以复用同一句话，不为它另编一种措辞
     const asrSecret = keyStatus(settings, 'asrSecretStatus')
     if (asrKey === 'unreadable' || asrSecret === 'unreadable') {
-      return { message: UNREADABLE_KEY_MESSAGE, settingsTab: 'asr' }
+      return { message: unreadableKeyMessage(), settingsTab: 'asr' }
     }
     const blocked = await noCurrentProfileMessage(
       api,
       'asr',
-      '转写模式是「云端优先」，但',
-      '接口地址、API Key 和模型（讯飞那一家是 AppID、API Key 与 APISecret）',
-      '；或把模式改回「本地转写」'
+      'ready.asr.cloudLead',
+      'ready.asr.cloudFields',
+      'ready.asr.cloudTail'
     )
     if (blocked) return { message: blocked, settingsTab: 'asr' }
     const vendor = str(settings?.asrVendor)
@@ -111,11 +130,14 @@ export async function checkTranscriptionReady(): Promise<ReadinessBlock | null> 
         !str(settings?.asrAppId) && 'AppID',
         asrKey === 'none' && 'API Key',
         asrSecret === 'none' && 'APISecret',
-        !str(settings?.asrApiBase) && '接口地址',
+        !str(settings?.asrApiBase) && t('ready.asr.fieldApiBase'),
       ].filter((item): item is string => !!item)
       if (missing.length) {
         return {
-          message: `转写模式是「云端优先」，但这套${asrVendorLabel(vendor)}方案还缺 ${missing.join('、')}（都在讯飞开放平台那个应用的信息页里）。请在「转写配置」里点它的「编辑」，在弹窗里补全并点「保存」；或把模式改回「本地转写」`,
+          message: t('ready.asr.missingCredentials', {
+            vendor: asrVendorLabel(vendor),
+            missing: missing.join(t('ui.join.dun')),
+          }),
           settingsTab: 'asr',
         }
       }
@@ -123,8 +145,7 @@ export async function checkTranscriptionReady(): Promise<ReadinessBlock | null> 
     }
     if (asrKey === 'none' || !str(settings?.asrApiBase)) {
       return {
-        message:
-          '转写模式是「云端优先」，但这套方案的 API Base 或 API Key 还没填。请在「转写配置」里点它的「编辑」，在弹窗里把那几格补全并点「保存」；或把模式改回「本地转写」',
+        message: t('ready.asr.missingCloud'),
         settingsTab: 'asr',
       }
     }
@@ -145,18 +166,17 @@ export async function checkCorrectionReady(): Promise<ReadinessBlock | null> {
 
   const settings = await api.getSettings().catch(() => null)
   const aiKey = keyStatus(settings, 'aiKeyStatus')
-  if (aiKey === 'unreadable') return { message: UNREADABLE_KEY_MESSAGE, settingsTab: 'ai' }
+  if (aiKey === 'unreadable') return { message: unreadableKeyMessage(), settingsTab: 'ai' }
   if (aiKey === 'none') {
     const blocked = await noCurrentProfileMessage(
       api,
       'ai',
-      'AI 校对靠的是云端方案，',
-      '服务商、接口地址、API Key 和模型',
-      '；也可以关掉这一页改走不依赖 Key 的本地校对'
+      'ready.ai.lead',
+      'ready.ai.fields',
+      'ready.ai.tail'
     )
     return {
-      message:
-        blocked ?? 'AI 校对需要先配置 API Key：请在「校对配置」里点那一行的「编辑」，在弹窗里填一把 Key 并点「保存」',
+      message: blocked ?? t('ready.ai.fallback'),
       settingsTab: 'ai',
     }
   }
@@ -230,7 +250,7 @@ export async function checkVoiceReady(overrides: VoiceOverrides = {}): Promise<R
     if (voice && !/^\d+$/.test(voice)) {
       // 不给 settingsTab：这一格就在配音页上，把设置弹到用户脸上反而让他找不到该重选的那一格
       return {
-        message: `本地配音的音色要选配音页「音色」里的那一项，当前是「${voice}」。在这一格重选一个编号即可（这串值多半是从旧版本带上来的，不是这次填的）`,
+        message: t('ready.voice.localVoice', { voice }),
       }
     }
     return null
@@ -242,20 +262,18 @@ export async function checkVoiceReady(overrides: VoiceOverrides = {}): Promise<R
   // 这里判得比主进程严或松都不行——松了会带着空 Authorization 去打接口，紧了会拦下本来能干活的人。
   const usable = (s: KeyStatus) => s === 'encrypted' || s === 'plaintext'
   if (!usable(ttsKey) && !usable(aiKey)) {
-    if (ttsKey === 'unreadable') return { message: UNREADABLE_KEY_MESSAGE, settingsTab: 'tts' }
-    if (aiKey === 'unreadable') return { message: UNREADABLE_KEY_MESSAGE, settingsTab: 'ai' }
+    if (ttsKey === 'unreadable') return { message: unreadableKeyMessage(), settingsTab: 'tts' }
+    if (aiKey === 'unreadable') return { message: unreadableKeyMessage(), settingsTab: 'ai' }
     const blocked = await noCurrentProfileMessage(
       api,
       'tts',
-      '配音引擎是「云端接口」，',
+      'ready.voice.lead',
       // 豆包那一档不收模型（见下面那一条），这句「把哪几格填好」也得跟着少一样
-      ttsVendorNeedsModel(settings?.ttsProvider) ? '接口地址、API Key 和配音模型' : '接口地址和 API Key',
-      '；也可以在「校对配置」里填一把 Key 供两边共用，或把「配音引擎」换成「本地配音」'
+      ttsVendorNeedsModel(settings?.ttsProvider) ? 'ready.voice.fieldsModel' : 'ready.voice.fieldsKeyOnly',
+      'ready.voice.tail'
     )
     return {
-      message:
-        blocked ??
-        '字幕配音需要 API Key：请在「配音配置」里点那一行的「编辑」，在弹窗里填一把 Key 并点「保存」；也可以在「校对配置」里填一把供两边共用',
+      message: blocked ?? t('ready.voice.fallback'),
       settingsTab: 'tts',
     }
   }
@@ -266,8 +284,7 @@ export async function checkVoiceReady(overrides: VoiceOverrides = {}): Promise<R
   // 在这儿一刀切就是把一个配对了的人拦在门外，而主进程那边根本不拦——判严判松都栽过（#220/#227）。
   if (ttsVendorNeedsModel(settings?.ttsProvider) && !str(settings?.ttsModel)) {
     return {
-      message:
-        '字幕配音还缺「配音模型」：在「设置 → 配音配置」里点当前那一行的「编辑」，在弹窗里填模型 id 并点「保存」。填错模型的代价是每次调用都白烧一次额度',
+      message: t('ready.voice.missingModel'),
       settingsTab: 'tts',
     }
   }
