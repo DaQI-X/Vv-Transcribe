@@ -1518,10 +1518,6 @@ export function cancelInstall(id: string): boolean {
   return true
 }
 
-export function installingComponents(): string[] {
-  return [...inflight.keys()]
-}
-
 /**
  * 删除组件（释放磁盘）。引擎在跑时拒绝，因为 Windows 上运行中的 exe 改名会失败，
  * 而模型目录被 sidecar 打开着删一半会让下一次配音报出一串看不懂的文件错误。

@@ -29,11 +29,6 @@ const KEY_STATUS_HINT: Record<Exclude<KeyStatus, 'none'>, string> = {
   },
 }
 
-/** 认不准的状态一律按「没有」处理，别让界面上凭空多出一种可能值 */
-export function toKeyStatus(value: unknown): KeyStatus {
-  return value === 'encrypted' || value === 'plaintext' || value === 'unreadable' ? value : 'none'
-}
-
 function PasswordInput({
   value,
   onChange,

@@ -307,15 +307,6 @@ export function builtinPreset(id: string): PresetResult {
   return validatePreset(raw, t('subtitle.preset.builtinWhere', { id }))
 }
 
-/** 三档必须都在、每条的出处字段一个都不能少（tests/subtitleSpec.test.ts 钉这条） */
-export function builtinPresets(): SubtitlePreset[] {
-  return BUILTIN_PRESET_IDS.map((id) => {
-    const loaded = builtinPreset(id)
-    if (!loaded.ok) throw new Error(loaded.errors.join(t('ui.join.semi')))
-    return loaded.preset
-  })
-}
-
 // ——— L1 结构层 ————————————————————————————————————————————————————
 
 /** 替换符：读文件时那段字节没被认出来，屏幕上是个方框或问号（多半根本不是 UTF-8） */

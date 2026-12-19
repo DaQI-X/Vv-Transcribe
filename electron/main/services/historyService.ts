@@ -605,10 +605,3 @@ export async function resolveHistoryKeptFile(
   if (!(await exists(path))) return { path: null, error: t('main.history.copyOffDisk') }
   return { path, error: null }
 }
-
-/** 模块级状态清干净，只给测试用（与 settingsService 那个测试的换目录需求同源） */
-export function _resetHistoryForTests(): void {
-  cache = null
-  writeBlocked = false
-  writeChain = Promise.resolve()
-}

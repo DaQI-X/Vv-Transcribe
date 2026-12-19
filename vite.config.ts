@@ -27,8 +27,6 @@ export default defineConfig({
                 '@ffprobe-installer/ffprobe',
                 '@ffprobe-installer/darwin-arm64',
                 '@ffprobe-installer/darwin-x64',
-                'puppeteer-extra',
-                'puppeteer-extra-plugin-stealth',
                 'mammoth',
                 'pdf-parse',
               ],

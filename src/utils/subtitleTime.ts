@@ -35,11 +35,6 @@ export function fromClock(clock: SubtitleClock): number {
   return clock.hours * 3600 + clock.minutes * 60 + clock.seconds + clock.millis / 1000
 }
 
-/** 一个数落进「文件写得出来」那张格子之后的秒数 */
-export function toWrittenSeconds(totalSeconds: number): number {
-  return fromClock(toClock(totalSeconds))
-}
-
 function pad(value: number, width: number): string {
   return value.toString().padStart(width, '0')
 }
