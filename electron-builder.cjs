@@ -175,10 +175,20 @@ const config = {
       ? [
           {
             // #377 的 vv 启动器：落在 Contents/Resources/bin/vv，Homebrew 的 cask binary 指这里。
-            // 只随 mac 包，因为这份脚本里写的是 .app 的形状（Contents/MacOS 那个二进制 + app.asar）；
-            // Windows 要的是 .cmd，本机没有能验它的机器，不写没验过的东西（同 #235/#263 那笔环境债）。
+            // 脚本里写的是 .app 的形状（Contents/MacOS 那个二进制 + app.asar），所以只随 mac 包。
             from: 'bin/vv',
             to: 'bin/vv',
+          },
+        ]
+      : []),
+    ...(process.platform === 'win32'
+      ? [
+          {
+            // #378：Windows 那一支要的是 .cmd（sh 脚本在 cmd.exe 里根本不是可执行形状）。
+            // 落在 <安装根>\resources\bin\vv.cmd——它靠 %~dp0 找自己上面两级的 Vv Transcribe.exe，
+            // 所以不能单独拷走。这一份的验收口径见 README「命令行与 agent 入口」：真机跑过才算数。
+            from: 'bin/vv.cmd',
+            to: 'bin/vv.cmd',
           },
         ]
       : []),

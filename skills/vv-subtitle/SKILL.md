@@ -98,7 +98,7 @@ vv check 交付.srt --preset broadcast-cn --fps 25  # 判，跟应用开没开�
 
 ## 调用约定（MCP）
 
-`vv mcp` 是一层 stdio JSON-RPC 服务，不是网络端口。挂法：
+`vv mcp` 是一层 stdio JSON-RPC 服务，不是网络端口。挂法（mac 的路径已实测，Windows 那一支随包发的是 `vv.cmd`、真机还没验过）：
 
 ```json
 {
@@ -107,6 +107,8 @@ vv check 交付.srt --preset broadcast-cn --fps 25  # 判，跟应用开没开�
   }
 }
 ```
+
+Windows 把 `command` 换成安装目录里那一份：`<安装根>\\resources\\bin\\vv.cmd`（`<安装根>` 就是 NSIS 装出来的那个 `Vv Transcribe` 目录，按当前设置装在用户目录下）。这一支要用全路径——安装目录不进 `PATH`。
 
 实现只有四个方法（`initialize` / `ping` / `tools/list` / `tools/call`，通知不回话）和三把 tool。**壳里零逻辑**：`transcribe` 和 `check` 转回同一条 `vv` 子命令，`export` 调的就是界面导出那一个函数（`exportTranscript`）。所以 agent 拿到的结论和人在终端里敲出来的一字不差，不存在第二套判据。
 

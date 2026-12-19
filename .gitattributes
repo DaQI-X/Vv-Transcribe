@@ -1,0 +1,4 @@
+# cmd.exe 读不到 LF-only 的批处理：标签和 goto 会错行，报的还是一句看不懂的语法错。
+# 只钉这一类，其余文件不动——整仓改 eol 会把每个工作区的行尾都翻一遍。
+*.cmd text eol=crlf
+bin/vv text eol=lf

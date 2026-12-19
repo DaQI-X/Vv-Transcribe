@@ -577,6 +577,26 @@ describe('vv 有多薄：三条硬约束扫源码', () => {
     expect(launcher).toMatch(/ELECTRON_RUN_AS_NODE=1/)
     expect(launcher.indexOf('dirname')).toBeGreaterThan(launcher.indexOf('while [ -L'))
   })
+
+  /**
+   * Windows 那一支（#378）在 mac 上跑不起来，所以这里只能扫形状——扫的正是 mac 那支真翻过车的三件事，
+   * 外加一条只有 Windows 才会中的：cmd.exe 读 LF-only 的批处理会把标签和 goto 错开一行。
+   */
+  it('vv.cmd 走的是同一套算术：往上两级、探罐子本身、转全参数、缺运行时退 127', () => {
+    const file = join(process.cwd(), 'bin/vv.cmd')
+    const raw = readFileSync(file, 'utf-8')
+    const cmd = codeLines(file, /^\s*rem\b/i)
+    // 少算一级 = 拿 resources 当安装根，症状是明明装好了却说找不到运行时
+    expect(cmd).toMatch(/set "ROOT=%~dp0\.\.\\\.\."/)
+    expect(cmd).toMatch(/%%~fI/)
+    // 罐子里面的路径真 fs 看不见，探的必须是 app.asar 本身
+    expect(cmd).toMatch(/set "PROBE=%ROOT%\\resources\\app\.asar"/)
+    expect(cmd).toMatch(/set "ENTRY=%ROOT%\\resources\\app\.asar\\dist-electron\\cli\\vv\.mjs"/)
+    expect(cmd).toMatch(/ELECTRON_RUN_AS_NODE=1/)
+    expect(cmd).toMatch(/"%ENTRY%" %\*/)
+    expect(cmd).toMatch(/exit \/b 127/)
+    expect(raw.replace(/\r\n/g, '')).not.toMatch(/\n/)
+  })
 })
 
 // ---------------------------------------------------------------- ④ 启动器的路径算术
@@ -587,7 +607,8 @@ describe('vv 有多薄：三条硬约束扫源码', () => {
  * 一次拿 `-f` 去探 asar 里面的文件（真 fs 看不见罐内）；两次的表现都是明明装好了却退 127。
  * 上面那条扫源码的只能证明「那几行字还在」，证不出算出来的路径对，所以这里搭一份假包布局真跑。
  *
- * Windows 那一支的入口该是 .cmd/.ps1（还没写，#378 记着这笔债），在 win 上跑这堆 sh 只会假红，故整节跳过。
+ * Windows 那一支的入口是 bin/vv.cmd（#378），在 win 上跑这堆 sh 只会假红，故整节跳过；
+ * 那一份的形状判在上面那条源码扫描里——cmd.exe 在 mac 上没有可执行形状，跑不了真跑测。
  */
 const POSIX = process.platform !== 'win32'
 
