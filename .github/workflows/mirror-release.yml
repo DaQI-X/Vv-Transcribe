@@ -1,20 +1,20 @@
 name: Mirror Release
 
 # 把 GitHub Release 的全部资产逐字节同步到下载镜像。GitHub Release 仍是唯一发版源：
-# 镜像只是副本，不是第二条发布链路。两个后端，各自独立开关（secrets 没配就绿退）：
-# - R2（dl.vvscribe.com，桶未建好前是空转）：rclone copy，幂等重跑只补缺。
+# 镜像只是副本，不是第二条发布链路。一个后端，独立开关（secrets 没配就绿退）：
 # - Hugging Face 数据集（Seven7Q/vv-transcribe-releases）：按版本打 tag，
 #   镜像链接钉 tag（.../resolve/v<ver>/<file>），国内走 hf-mirror.com 换域名。
 #   同步的是 Release 原文件，不重新打包——重打字节必变，SHA256SUMS 就对不上。
+#   R2（dl.vvscribe.com + rclone）曾在这里占一步，2026-11-26 取消：开桶要走 PayPal 绑卡，
+#   与「零成本＝不绑卡」的口径冲突，而且 HF 那一条已经把国内带宽问题解决了。别再补回来。
 #
 # 两个入口：
 # - workflow_call：build.yml 的 release job 成功后自动调用（tag 发版链路的一环）
 # - workflow_dispatch：手工回填或重试（例如镜像上线前发布的 v1.2.1）
 #
 # 失败不影响已发布的 Release。
-# 依赖仓库 secrets：R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY（R2）
-# 与 HF_TOKEN（HF，fine-grained，只对该数据集有写权限，绝不进日志）。
-# 没配时对应后端打警告后绿退（镜像是增益项，不该把发版链路拦死），配好后 dispatch 即可补上。
+# 依赖仓库 secrets：HF_TOKEN（fine-grained，只对该数据集有写权限，绝不进日志）。
+# 没配时打警告后绿退（镜像是增益项，不该把发版链路拦死），配好后 dispatch 即可补上。
 
 on:
   workflow_call:
@@ -47,7 +47,7 @@ jobs:
           else
             tag="${GITHUB_REF_NAME}"
           fi
-          # 只认三段 semver（与发版口径一致）；tag 会进 rclone 目标路径，先验再用
+          # 只认三段 semver（与发版口径一致）；tag 会进 HF 的 tag 名与提交信息，先验再用
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::tag 必须是 v三段版本号（如 v1.2.1），收到的是：$tag"
             exit 1
@@ -80,29 +80,6 @@ jobs:
           fi
           cat SHA256SUMS.txt
 
-      - name: Sync to R2
-        env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          RCLONE_CONFIG_R2_TYPE: s3
-          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-          RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
-          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${R2_ACCOUNT_ID}" ] || [ -z "${RCLONE_CONFIG_R2_ACCESS_KEY_ID}" ] || [ -z "${RCLONE_CONFIG_R2_SECRET_ACCESS_KEY}" ]; then
-            echo "::warning::R2 secrets 未配置（R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY），跳过镜像同步。GitHub Release 不受影响；配好后手工 dispatch 本 workflow 即可补上。"
-            exit 0
-          fi
-          dest="r2:vv-transcribe-downloads/${{ steps.tag.outputs.tag }}"
-          # --s3-no-check-bucket：桶已由控制台建好，令牌只有对象读写权限，别让 rclone 尝试建桶
-          rclone copy release-assets "$dest" --s3-no-check-bucket --checksum --transfers 4 --s3-upload-concurrency 4 --retries 3
-          # 传完再对一次体积：证「桶里的件数与大小 == 刚从 Release 下载的」。
-          # 不用哈希比对——几百 MB 走 multipart，R2 的 ETag 不是 MD5，rclone check 默认比哈希会误报；
-          # 真正的字节完整性由上传前那步 sha256sum 对账锚定（用户下载后也可拿 SHA256SUMS.txt 复核）。
-          rclone check release-assets "$dest" --s3-no-check-bucket --size-only
-          rclone ls "$dest" --s3-no-check-bucket
-
       # HF 数据集后端：产物按「当前 main 修订 = 最新发版」落根目录，再给该修订打 v<ver> tag。
       # 链接一律钉 tag（resolve/v<ver>/<file>），旧版本 tag 指向各自的历史修订，永不被后版覆盖。
       # 重跑幂等：内容没变时 upload_folder 不产生新提交，随后的逐件体积对账仍会跑。
@@ -114,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${HF_TOKEN}" ]; then
-            echo "::warning::HF_TOKEN 未配置，跳过 HF 同步。GitHub Release 与 R2 不受影响；配好后手工 dispatch 本 workflow 即可补上。"
+            echo "::warning::HF_TOKEN 未配置，跳过 HF 同步。GitHub Release 不受影响；配好后手工 dispatch 本 workflow 即可补上。"
             exit 0
           fi
           # 钉版本：v1.2.2 那次红就是浮动依赖红——11-21 装的 hub 里 refs.tags 元素是 TagInfo(.tag)，

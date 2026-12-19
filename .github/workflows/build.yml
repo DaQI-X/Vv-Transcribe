@@ -366,7 +366,7 @@ jobs:
           cp dist-components/* publish/
           cp components-manifest.json publish/
           # SHA256 清单必须随 Release 创建一起传（immutability，事后补不进去）：
-          # 下载镜像（dl.vvscribe.com）上的副本靠它自证「与发版原件逐字节一致」。
+          # 下载镜像（HF 数据集，国内走 hf-mirror.com）上的副本靠它自证「与发版原件逐字节一致」。
           (cd publish && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt)
           n=$(ls publish | wc -l)
           if [ "$n" -ne 8 ]; then
@@ -413,9 +413,9 @@ jobs:
           fi
           cat /tmp/verify.err || true
 
-  # Release 发出去之后，把全部资产逐字节镜像到下载加速后端（R2 + HF 数据集），国内下载走镜像。
+  # Release 发出去之后，把全部资产逐字节镜像到下载加速后端（HF 数据集），国内下载走镜像。
   # 独立成 job 而不是 release 里的一步：镜像挂了不该把已成功的发布标红，且可以单独 Re-run；
-  # 两个后端都幂等（rclone copy 只补缺；HF 内容没变不产生新提交）。GitHub Release 仍是唯一发版源，镜像只是副本。
+  # 后端幂等（HF 内容没变不产生新提交）。GitHub Release 仍是唯一发版源，镜像只是副本。
   mirror:
     name: Mirror release assets
     needs: release
