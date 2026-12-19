@@ -672,7 +672,11 @@ input, textarea, [contenteditable="true"] { user-select: text; }
 
 .status-card {
   width: 620px;
-  height: 360px;
+  /* 不能钉死 height：这一张是竖排文本列，英文句子比中文长（转写中那张的说明在两行与三行之间摆），
+     列被钉死后 flex 会把最后那块文本挤扁，`.processing-file-name` 自带 overflow:hidden 就变成
+     「文件名被取消按钮压住」。min-height 保住原来的观感，多出来的高度让卡片自己长。 */
+  height: auto;
+  min-height: 360px;
   border-radius: 16px;
   border: 1px solid var(--border-color);
   background: var(--bg-card);
@@ -896,6 +900,8 @@ input, textarea, [contenteditable="true"] { user-select: text; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* 只许横向截断，竖向一旦被挤扁就是「字被按钮盖住」——上一段注释那条症状 */
+  flex-shrink: 0;
 }
 
 .processing-cancel-btn {
@@ -3057,6 +3063,83 @@ input, textarea, [contenteditable="true"] { user-select: text; }
   color: var(--text-muted);
 }
 
+/* 段级音色那一栏：默认收起，展开后是一个定高可滚的段列表（几百段不能把整页撑长）。
+   文本那一格靠 min-width:0 才截得动——flex 子项默认 min-width:auto，不加它长句会把选择器顶出卡片。 */
+.voice-seg-voices {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-page);
+}
+
+.voice-seg-voices__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.voice-seg-voices__head:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.voice-seg-voices__head:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.voice-seg-voices__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  padding: 0 12px 10px;
+  overflow-y: auto;
+}
+
+.voice-seg-voices__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-seg-voices__index {
+  flex: none;
+  min-width: 22px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.voice-seg-voices__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.voice-seg-voices__select {
+  flex: none;
+  max-width: 40%;
+}
+
+.voice-seg-voices__note {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
 .voice-studio__fields {
   display: flex;
   gap: 12px;
@@ -3617,6 +3700,9 @@ input, textarea, [contenteditable="true"] { user-select: text; }
 .settings-update-notice__actions {
   display: flex;
   gap: 8px;
+  /* 两颗按钮（官网 + GitHub 发布页）+ 英文文案更长，窄面板里不许把按钮顶出卡片 */
+  flex-wrap: wrap;
+  align-items: center;
 }
 
 /* ===== Toast 通知 ===== */
