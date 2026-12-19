@@ -776,7 +776,7 @@ describe('结构判据：写在注释里的规矩得有机械判式', () => {
     // 或 AI 客户端来调这个应用），不是一个技术参数——按旧判式藏起来，代价是普通用户永远不知道还能这样用。
     // 换掉的只是「可发现性」这一半，凭证那一半的边界必须还在，所以两头都钉：
     // ① 进了 `SettingsValues` 就必须同时进回填名单：保存发的是整份 values，漏一个键就等于
-    //    每一次界面保存都把磁盘上那个 on 盖回默认——非 mac 上没有那一格，那里只会更隐蔽。
+    //    每一次界面保存都把磁盘上那个 on 盖回默认——Linux 上没有那一格，那里只会更隐蔽。
     const modal = await read('src/components/settings/SettingsModal.tsx')
     const keys = /const GLOBAL_VALUE_KEYS[^\n]*\n([\s\S]*?)\n\]/.exec(modal)
     expect(keys?.[1] ?? '').toMatch(/'agentApi'/)
@@ -784,10 +784,10 @@ describe('结构判据：写在注释里的规矩得有机械判式', () => {
     const tree = await readTree('src')
     expect(tree).not.toMatch(/agent-api\.json|agentEndpoint|AGENT_ENDPOINT/)
     expect(tree).not.toMatch(/agentToken|agentPort|AddressInfo/)
-    // ③ 这一格只在 mac 渲染：门面三平台都能起，但 `vv` 只随 mac 安装包交付（electron-builder.cjs 的
-    //    darwin 分支），在没有它的平台上摆一颗开关＝许一个装不出来的承诺。判式只认「isMac 那个块里
-    //    确实包着这格」，所以把门拆掉会红，在别处新加一格不会。
-    expect(code(modal)).toMatch(/\{isMac && \([\s\S]{0,400}?values\.agentApi/)
+    // ③ 这一格按「包里有没有 vv 客户端」渲染：门面三平台都能起，但随包交付的只有 mac 的 `bin/vv`
+    //    与 Windows 的 `bin/vv.cmd`（electron-builder.cjs 的 extraResources 分支），在没有它的平台上
+    //    摆一颗开关＝许一个装不出来的承诺。判式只认「那个块里确实包着这格」，所以把门拆掉会红，在别处新加一格不会。
+    expect(code(modal)).toMatch(/\{hasAgentEntry && \([\s\S]{0,400}?values\.agentApi/)
   })
 
   it('引流只做「用户主动动作」：按钮深链到 #cli，而 vv 不为打印地址联网', async () => {
@@ -796,8 +796,22 @@ describe('结构判据：写在注释里的规矩得有机械判式', () => {
     const modal = code(await read('src/components/settings/SettingsModal.tsx'))
     expect(modal).toMatch(/const DOCS_URL = 'https:\/\/vvscribe\.com\/docs'/)
     expect(modal).toMatch(/const DOCS_CLI_URL = `\$\{DOCS_URL\}#cli`/)
-    // 这颗按钮跟开关同进同出：非 mac 上没有 vv，就不该有一格「查看用法」指着它
-    expect(modal).toMatch(/\{isMac && \([\s\S]{0,2000}?handleOpenExternal\(DOCS_CLI_URL\)/)
+    // 这颗按钮跟开关同进同出：没有 vv 客户端的平台上不该有一格「查看用法」指着它
+    expect(modal).toMatch(/\{hasAgentEntry && \([\s\S]{0,2000}?handleOpenExternal\(DOCS_CLI_URL\)/)
+
+    // 「发现新版本」那张卡同理，而且它比这颗按钮更值钱：用户已经知道要下载了，缺的只是一站。
+    // 首推官网（那边会按出口选源，境内给镜像），GitHub 发布页留成第二颗；地址一律由主进程回，
+    // 界面不许自己拼 URL——拼了就会有第二份口径，改的时候必漏一处。
+    expect(modal).toMatch(/handleOpenExternal\(updateInfo\.downloadUrl\)/)
+    expect(modal).toMatch(/handleOpenExternal\(updateInfo\.releaseUrl\)/)
+    const update = code(await read('electron/main/ipc/updateHandlers.ts'))
+    // 官网那份的锚点是 CTASection 的 section id，英文在 /en/（prefix_except_default）：
+    // 这两条字面量改了而站点那边改了名，测试不会红，用户会落到一个没有下载段的页面。
+    expect(update).toMatch(/'https:\/\/vvscribe\.com\/en\/#download'/)
+    expect(update).toMatch(/'https:\/\/vvscribe\.com\/#download'/)
+    expect(update).toMatch(/getActiveLocale\(\) === 'en'/)
+    expect(update).toMatch(/downloadUrl: siteDownloadUrl\(\)/)
+    expect(update).toMatch(/releaseUrl: data\.html_url \|\| RELEASE_PAGE/)
 
     // CLI 那一行是印出来的字，不是请求：vv 唯一的出网对象是 127.0.0.1 上那扇门
     const cli = code(await read('electron/cli/vv.ts'))

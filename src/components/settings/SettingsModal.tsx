@@ -42,6 +42,15 @@ import {
   BookOpen,
 } from 'lucide-react'
 import { toast } from '@/components/ui/Toast'
+import {
+  DEFAULT_LOCALE,
+  sentenceGap,
+  t,
+  useI18n,
+  useLocaleStore,
+  type Locale,
+  type MessageKey,
+} from '@/i18n'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
 import { useThemeStore } from '@/stores/useThemeStore'
 import { useSettingsModalStore } from '@/stores/useSettingsModalStore'
@@ -51,8 +60,8 @@ import { ASR_LANGUAGE_OPTIONS } from '@/utils/asrLanguage'
 import {
   LOCAL_TTS_DEFAULT_ENGINE,
   LOCAL_TTS_ENGINE_OPTIONS,
-  ENGINE_BINARY_ROW_NAME,
   binaryManifestTag,
+  engineBinaryRowName,
   hasInAppDownload,
   localTtsEngineCaveat,
   localTtsEngineLabel,
@@ -93,6 +102,7 @@ import type {
   ProfilesView,
 } from '@/types/settingsProfile'
 import { openUserDataDirectory } from '@/utils/userData'
+import { settingsTabTitleKey } from '@/utils/settingsTabs'
 import { formatBytes } from '@/utils/formatBytes'
 
 /**
@@ -115,8 +125,8 @@ interface SettingsValues {
    * 本机 agent 入口（#376 的门面 + #375 的 `vv` 命令行）开不开。`on` | `off`，默认关。
    * 1.2.1 #385 起这一格进界面了——它决定的是**一种用法**（让本机另一个进程／AI 客户端来调这个应用），
    * 不是某个技术参数，所以「没有可决定内容的开关不进界面」那条不适用：不放出来，普通用户永远不知道
-   * 还可以这样用。这一格只在 macOS 出现，因为 `vv` 那层只随 mac 安装包交付（Windows 要的是 .cmd，
-   * 本机没有能验它的机器）。点「保存设置」当场起停，不用重启（`settings:save` 在主进程侧拉齐）。
+   * 还可以这样用。这一格只随「包里带了这个客户端」的平台出现：mac 的 `bin/vv` 与 Windows 的
+   * `bin/vv.cmd`（#378）；Linux 两支都不交付，所以那里没有格子。点「保存设置」当场起停，不用重启（`settings:save` 在主进程侧拉齐）。
    * 端口与 token 不在这一份里、也绝不进渲染层：界面只负责开关本身。
    */
   agentApi: string
@@ -133,6 +143,12 @@ interface SettingsValues {
   ttsLocalEngine: string
   /** 本地档的默认音色编号（0-based sid，界面上写「音色 1…」）；条数主进程先按钉死的模型表给，引擎加载后由实报值覆盖 */
   ttsLocalVoice: string
+  /**
+   * 界面语言（#256）：`'zh'` | `'en'`，磁盘上的真相就在 `settings.json` 这一格。
+   * 只改应用自己的文字，不改转写／校对／配音输出的语种（那是 `asrLanguage` 和三档方案的事）。
+   * 读不出值或值认不出时按中文渲染，见 `src/i18n` 的 `syncLocaleFromSettings`。
+   */
+  uiLanguage: string
 }
 
 /** 与主进程 connectionTestService 的 TestOutcome 对应 */
@@ -151,6 +167,7 @@ const DEFAULT_VALUES: SettingsValues = {
   ttsEngine: 'cloud',
   ttsLocalEngine: '',
   ttsLocalVoice: '',
+  uiLanguage: DEFAULT_LOCALE,
 }
 
 /**
@@ -158,10 +175,10 @@ const DEFAULT_VALUES: SettingsValues = {
  * 它比屏幕上摊开的那几格多几项：`ttsLocalVoice` 在 1.1.0 之后没有对应的格子（音色是「这一批听哪一个」，
  * 入口只剩配音页），但换本地模型时仍要把它归回第一个——磁盘上那份默认编号得跟着档位走，配音页起手读的就是它。
  * `asrEngineAuth` 也没有格子（#353：这一项不值得让用户做一次决定）。`agentApi` 从 #385 起有格子，
- * 但只在 macOS 出现，所以在 Windows／Linux 上它退回「没有格子那一项」。
+ * 但只在带 `vv` 客户端的平台出现（mac 与 Windows），所以在 Linux 上它退回「没有格子那一项」。
  * 没有格子的键**照样都得留在这份名单里**：保存发的是整份 `values`，没回填的键会带着 `DEFAULT_VALUES`
- * 那个值一起发出去，于是每一次界面保存都会把排查时手改进磁盘的那个 `off` 抹掉——那是「配了但没生效」的
- * 反面，改了却不留。`agentApi` 被这样抹掉的代价更大一点：非 mac 上磁盘手改的 `on` 会被一次无关的保存
+ * 那个值一起发出去，于是每一次界面保存都会把磁盘上排查时手改进去的那个 `off` 抹掉——那是「配了但没生效」的
+ * 反面，改了却不留。`agentApi` 被这样抹掉的代价更大一点：没有那一格的平台上，磁盘手改的 `on` 会被一次无关的保存
  * 盖回 `off`，于是那台机器上的门面永远起不来，而这件事没有任何人会来报告。
  */
 const GLOBAL_VALUE_KEYS: (keyof SettingsValues)[] = [
@@ -173,12 +190,15 @@ const GLOBAL_VALUE_KEYS: (keyof SettingsValues)[] = [
   'ttsEngine',
   'ttsLocalEngine',
   'ttsLocalVoice',
+  // 这一格只在「外观」那页出现，但必须在这份名单里：在别的 Tab 点保存时，`values` 发的是整份，
+  // 没回填的键会带着默认值一起出去——那等于「在转写页改个档位，把界面语言悄悄改回中文」
+  'uiLanguage',
 ]
 
 /** 本机 agent 入口那一格的两条选择。值只有这两个，别的（手改拼错的）主进程一律当关 */
-const AGENT_API_OPTIONS: { value: string; label: string }[] = [
-  { value: 'off', label: '关（默认）' },
-  { value: 'on', label: '开' },
+const AGENT_API_OPTIONS: { value: string; labelKey: MessageKey }[] = [
+  { value: 'off', labelKey: 'settings.agent.off' },
+  { value: 'on', labelKey: 'settings.agent.on' },
 ]
 
 /**
@@ -190,9 +210,9 @@ const AGENT_API_OPTIONS: { value: string; label: string }[] = [
  * 这里**不写权重体积**（早先那两位「138MB／461MB」是引擎自己按 `model.bin` 的 MiB 数的，与界面那把尺不同）：
  * 提示语要的数由 `asr:localModelUsage` 带下来，与「按需组件」那两行同源，见 `localModelTierHint`。
  */
-const LOCAL_MODEL_OPTIONS: { value: string; label: string }[] = [
-  { value: 'base', label: '快速（base 档）' },
-  { value: 'small', label: '精准（small 档）' },
+const LOCAL_MODEL_OPTIONS: { value: string; labelKey: MessageKey }[] = [
+  { value: 'base', labelKey: 'settings.asr.tierFastOption' },
+  { value: 'small', labelKey: 'settings.asr.tierSmallOption' },
 ]
 
 /** 跨 IPC 的权重占用形状，与 electron/preload/index.d.ts 的同名类型对齐（渲染层自己声明是本仓惯例） */
@@ -203,9 +223,9 @@ interface LocalModelUsage {
 }
 
 /** 占用那一行叫档位用的是听感名字，不重抄下拉里那句「（base 档）」：一行里出现两套名字读起来像两张表拼的 */
-const LOCAL_MODEL_USAGE_NAMES: Record<string, string> = {
-  base: '快速档',
-  small: '精准档',
+const LOCAL_MODEL_USAGE_NAMES: Record<string, MessageKey> = {
+  base: 'settings.asr.tierFastName',
+  small: 'settings.asr.tierSmallName',
 }
 
 /**
@@ -213,17 +233,24 @@ const LOCAL_MODEL_USAGE_NAMES: Record<string, string> = {
  * 前两种要是念成第三种，用户会以为本机从没本地转写过，接着去删一个里面真有东西的目录。
  */
 function describeLocalModelUsage(usage: LocalModelUsage | null): string {
-  if (!usage) return '权重占用读取中…'
-  if (usage.error) return `权重占用读不出来：${usage.error}`
-  if (!usage.tiers.some((row) => row.cached)) return '两档权重都还没下载到本机'
+  if (!usage) return t('settings.asr.usageReading')
+  if (usage.error) return t('settings.asr.usageError', { error: usage.error })
+  if (!usage.tiers.some((row) => row.cached)) return t('settings.asr.usageNone')
   const parts = usage.tiers.map((row) => {
-    const name = LOCAL_MODEL_USAGE_NAMES[row.tier] ?? row.tier
-    return row.cached ? `${name}已占 ${formatBytes(row.bytes)}` : `${name}未下载`
+    const nameKey = LOCAL_MODEL_USAGE_NAMES[row.tier]
+    const name = nameKey ? t(nameKey) : row.tier
+    return row.cached
+      ? t('settings.asr.usageCached', { name, bytes: formatBytes(row.bytes) })
+      : t('settings.asr.usageMissing', { name })
   })
   const tierSum = usage.tiers.reduce((sum, row) => sum + row.bytes, 0)
   // 合计比两档相加小，只可能是两档共用同一枚权重（真身只有一个）。不说明这句就像个算错的数
-  const dedupNote = usage.totalBytes < tierSum ? '（两档共用的那份只算一次）' : ''
-  return `${parts.join(' · ')}，合计 ${formatBytes(usage.totalBytes)}${dedupNote}`
+  const sharedNote = usage.totalBytes < tierSum ? t('settings.asr.usageShared') : ''
+  return t('settings.asr.usageTotal', {
+    parts: parts.join(' · '),
+    bytes: formatBytes(usage.totalBytes),
+    shared: sharedNote,
+  })
 }
 
 /**
@@ -233,12 +260,14 @@ function describeLocalModelUsage(usage: LocalModelUsage | null): string {
  */
 function localModelTierHint(tier: string, usage: LocalModelUsage | null): string {
   const bytes = usage?.tiers.find((row) => row.tier === tier)?.downloadBytes ?? null
-  const size = bytes ? `约 ${formatBytes(bytes)}` : ''
+  const size = bytes ? t('settings.asr.sizeApprox', { bytes: formatBytes(bytes) }) : ''
   return tier === 'small'
-    ? `精准档实测能把「英雄觉醒在即」听对，快速档这一段听成了「英雄绝性在急」。代价：${
-        size ? `首次下载${size}，` : ''
-      }耗时约为快速档的 2.8 倍。保存后引擎自动重启一次`
-    : `快速档：${size ? `权重${size}，` : ''}实测转一分钟音频约 5–9 秒；中文里偶有「英雄觉醒在即」被听成「英雄绝性在急」这类改意思的同音错字，字幕要求严就切精准档。保存后引擎自动重启一次`
+    ? t('settings.asr.tierHintSmall', {
+        cost: size ? t('settings.asr.tierCostDownload', { size }) : '',
+      })
+    : t('settings.asr.tierHintFast', {
+        weight: size ? t('settings.asr.tierWeightSize', { size }) : '',
+      })
 }
 
 /** 只是给关于页显示和「复制」用；真正拼 mailto 的是主进程 app:contactDeveloper，改地址要同步改那边 */
@@ -249,19 +278,15 @@ const DOCS_URL = 'https://vvscribe.com/docs'
 /** 锚点跟的是官网文档页那一节的 id（docs.vue 里 sections 表第 10 项），那边改 id 这里要跟着改 */
 const DOCS_CLI_URL = `${DOCS_URL}#cli`
 
-const TAB_TITLES: Record<string, string> = {
-  asr: '转写配置',
-  ai: '校对配置',
-  tts: '配音配置',
-  theme: '主题',
-  about: '关于与更新',
-}
+/** Tab 标题读的是 `utils/settingsTabs` 那一份（与 header 齿轮下拉同源），语言在渲染时取 */
 
 interface UpdateInfo {
   currentVersion: string
   latestVersion: string
   hasUpdate: boolean
   downloadUrl: string
+  /** GitHub 发布页：官网页面上的版本号是发版时手工同步的，可能落后一版，这条是兜底入口 */
+  releaseUrl: string
   /** 问不出新版本时的原话；null＝这次真的问到了。不读它就会把「查不到」演成「已是最新版」 */
   error: string | null
 }
@@ -287,11 +312,11 @@ interface YtDlpCheckResult {
   hasUpdate?: boolean
 }
 
-const YTDLP_SOURCE_LABEL: Record<YtDlpLocal['source'], string> = {
-  updated: '应用内更新过',
-  bundled: '安装包内置',
-  system: '本机安装的 yt-dlp',
-  path: '系统 PATH 上的 yt-dlp',
+const YTDLP_SOURCE_LABEL: Record<YtDlpLocal['source'], MessageKey> = {
+  updated: 'settings.ytdlp.sourceUpdated',
+  bundled: 'settings.ytdlp.sourceBundled',
+  system: 'settings.ytdlp.sourceSystem',
+  path: 'settings.ytdlp.sourcePath',
 }
 
 interface SettingsModalProps {
@@ -321,28 +346,60 @@ function TestResultView({ result }: { result: TestOutcome }) {
   )
 }
 
-function ThemeSettings({ theme, onChange }: { theme: string; onChange: (theme: string) => void }) {
+/** 界面语言那两枚选择（#256）。语言名两边都写原生名，不译成「Chinese」——找不到自己那一项比不译更糟 */
+const LANGUAGE_OPTIONS: { value: Locale; labelKey: MessageKey }[] = [
+  { value: 'zh', labelKey: 'settings.language.zh' },
+  { value: 'en', labelKey: 'settings.language.en' },
+]
+
+function ThemeSettings({
+  theme,
+  onChange,
+  language,
+  onLanguageChange,
+}: {
+  theme: string
+  onChange: (theme: string) => void
+  language: Locale
+  onLanguageChange: (language: Locale) => void
+}) {
+  const { t } = useI18n()
   return (
     <>
       <div className="settings-form-group">
-        <label className="settings-form-label">主题模式</label>
+        <label className="settings-form-label">{t('settings.theme.mode')}</label>
         <div className="theme-selector">
           <button
             className={`theme-option ${theme === 'light' ? 'theme-option--active' : ''}`}
             onClick={() => onChange('light')}
           >
             <Sun size={20} />
-            <span>亮色</span>
+            <span>{t('settings.theme.light')}</span>
           </button>
           <button
             className={`theme-option ${theme === 'dark' ? 'theme-option--active' : ''}`}
             onClick={() => onChange('dark')}
           >
             <Moon size={20} />
-            <span>暗色</span>
+            <span>{t('settings.theme.dark')}</span>
           </button>
         </div>
-        <span className="settings-form-hint">选择应用的主题</span>
+        <span className="settings-form-hint">{t('settings.theme.hint')}</span>
+      </div>
+      <div className="settings-form-group">
+        <label className="settings-form-label">{t('settings.language.label')}</label>
+        <div className="theme-selector">
+          {LANGUAGE_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              className={`theme-option ${language === option.value ? 'theme-option--active' : ''}`}
+              onClick={() => onLanguageChange(option.value)}
+            >
+              <span>{t(option.labelKey)}</span>
+            </button>
+          ))}
+        </div>
+        <span className="settings-form-hint">{t('settings.language.hint')}</span>
       </div>
     </>
   )
@@ -404,10 +461,10 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
    */
   const testBlockedHint = (cap: ProfileCapability): string =>
     !profiles
-      ? '方案列表这次没读出来，这颗先按不动：关掉设置窗口重开一次再看（磁盘上已有的方案不会因此消失）'
+      ? t('settings.test.blockedListMissing')
       : profiles.profiles[cap].length === 0
-        ? '还没有方案可测：点上面「新建API接入」，在弹窗里建出第一条'
-        : '没有「当前使用」的那一条，这颗按不动：进要用的那一行的「编辑」，勾上再保存'
+        ? t('settings.test.blockedNoProfile')
+        : t('settings.test.blockedNoCurrent')
   const [restarting, setRestarting] = useState(false)
   const [restartingVoice, setRestartingVoice] = useState(false)
   /**
@@ -436,16 +493,26 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
   const api = getElectronAPI()
   /**
    * 平台读的是 preload 带出来的那一份，不嗅 userAgent（同一类误判在开屏页上已经赔过一次）。
-   * 「本机 agent 入口」那一格只在这一个平台出现：`vv` 那层只随 mac 安装包交付（electron-builder
-   * 的 extraResource 按 darwin 分支），在没有那层的地方给出这格，就是许下一个装不出来的承诺。
+   * 「本机 agent 入口」那一格按「这个包的里有没有客户端」出现：mac 随包发 `bin/vv`，
+   * Windows 随包发 `bin/vv.cmd`（#378，都在 electron-builder.cjs 的 extraResources 里按平台分支）；
+   * Linux 两支都没有，在那里摆这一格就是许一个装不出来的承诺。
    */
-  const isMac = api?.platform === 'darwin'
+  const hasAgentEntry = api?.platform === 'darwin' || api?.platform === 'win32'
   const { theme, setTheme } = useThemeStore()
+  /** 弹窗里的静态文案全走这份账（#256）：订阅语言，点保存换语言时这一片会重画 */
+  const { t } = useI18n()
+  const tabTitleKey = settingsTabTitleKey(tab ?? '')
 
   // 主题只在点保存后才落到 store，所以「改了没存」拿 store 当前值和表单值比。
   // 弹窗里那份草稿不参与：它由自己那颗「保存」当场写盘，右下角碰不到——关设置窗口丢掉的
   // 是一份本来就没落盘的东西，不是「还没保存的配置」
-  const isDirty = tab === 'theme' ? themeValue !== theme : JSON.stringify(values) !== snapshot
+  /**
+   * 外观页上有两样东西，归属不同：主题在 store 里（没点保存不算），界面语言在 `values` 里
+   * （跟着那次「保存设置」落盘）。所以这一页的脏判断要把两边都算上——只比主题的话，
+   * 换了语言没保存就关窗，那句「有未保存的修改」不会出现，改动静默丢掉。
+   */
+  const valuesDirty = JSON.stringify(values) !== snapshot
+  const isDirty = tab === 'theme' ? themeValue !== theme || valuesDirty : valuesDirty
 
   /**
    * 这次保存会不会重启本地引擎。档位变了必重启，而重启要等 PyInstaller 起进程 + /health 应答
@@ -516,12 +583,12 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       }
       // error 为 null 却没有列表，只剩「IPC 传输本身挂了」这一种：同样算没改成，别报成功
       if (!result?.profiles) {
-        toast.error('这次操作没能确认。关掉设置窗口重开一次，再看列表是不是磁盘上那样', 9000)
+        toast.error(t('settings.toast.opUnconfirmed'), 9000)
         return null
       }
       return result.profiles
     } catch {
-      toast.error('这次操作没能确认。关掉设置窗口重开一次，再看列表是不是磁盘上那样', 9000)
+      toast.error(t('settings.toast.opUnconfirmed'), 9000)
       return null
     } finally {
       setProfileBusy(false)
@@ -576,7 +643,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     const profile = profiles?.profiles[cap].find((item) => item.id === profileId)
     // 方案不在列表里＝列表刚被别处改掉，不能拿旧数据开一份要写盘的草稿
     if (!profile) {
-      toast.error('这条方案已经不在列表里了，关掉设置窗口重开一次再看', 9000)
+      toast.error(t('settings.toast.rowGone'), 9000)
       return
     }
     setProfileDraft({
@@ -664,7 +731,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       if (value) typed[key] = value
       else if (draft.secrets[key]?.cleared) cleared.push(key)
     }
-    const label = (keys: string[]) => keys.map((key) => secretLabelOf(cap, key)).join('、')
+    const label = (keys: string[]) => keys.map((key) => secretLabelOf(cap, key)).join(t('ui.join.dun'))
     setDraftSaving(true)
     try {
       if (draft.mode === 'new') {
@@ -682,25 +749,33 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         refreshVoicePage(cap)
         const created = view.profiles[cap].find((profile) => !before.has(profile.id))
         if (!created) {
-          toast.error(
-            '说好了要新建一条，可列表里没多出来。关掉设置窗口重开一次，再看磁盘上是什么样',
-            12000
-          )
+          toast.error(t('settings.toast.createUnconfirmed'), 12000)
           return
         }
         // 念的是磁盘上真存了哪几把（`savedSecretLabels` 按状态筛），不是「用户填了几格」：
         // 密钥库不可用时那把其实是以明文落的，说「存好了」也不算错，但一律说「API Key」
         // 对只存了 APISecret 的那一条就是错话
         const savedLabels = savedSecretLabels(cap, created)
-        const keyNote = savedLabels.length ? `，${savedLabels.join('、')} 也一起存好了` : ''
+        const createdKeyNote = savedLabels.length
+          ? t('settings.toast.keysSaved', { keys: savedLabels.join(t('ui.join.dun')) })
+          : ''
+        const createdTitle = profileRowTitle(cap, created)
         const currentNote =
           created.id === view.defaultProfileId[cap]
-            ? `它现在就是「当前使用」的那一套，下一次${spec.activity}按它走`
-            : `当前使用的还是原来那一条——要换过来，进这一行的「编辑」勾上「当前使用」再保存`
+            ? t('settings.toast.nowCurrent', { activity: spec.activity })
+            : t('settings.toast.keepPrevious')
         toast.success(
           wasEmpty
-            ? `磁盘上一条${spec.listLabel}都没有，已先建好「${profileRowTitle(cap, created)}」${keyNote}，它就是当前使用的那一套`
-            : `已建好「${profileRowTitle(cap, created)}」${keyNote}。${currentNote}`,
+            ? t('settings.toast.createdWhenEmpty', {
+                listLabel: spec.listLabel,
+                row: createdTitle,
+                keyNote: createdKeyNote,
+              })
+            : t('settings.toast.created', {
+                row: createdTitle,
+                keyNote: createdKeyNote,
+                currentNote,
+              }),
           6000
         )
         closeDialog()
@@ -724,7 +799,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       // 没写进磁盘就到此为止：弹窗留着、里面那几个字留着，用户修好磁盘空间或权限可以直接再点一次
       if (result?.saveError) {
         toast.error(result.saveError, 15000, {
-          label: '打开数据目录',
+          label: t('settings.action.openDataDir'),
           onClick: handleOpenUserDataDirectory,
         })
         return
@@ -735,16 +810,16 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       refreshVoicePage(cap)
       const typedKeys = Object.keys(typed)
       const keyNote =
-        (typedKeys.length ? `，含新填的 ${label(typedKeys)}` : '') +
-        (cleared.length ? `，已保存的 ${label(cleared)} 也从磁盘清掉了` : '')
+        (typedKeys.length ? t('settings.toast.newKeys', { keys: label(typedKeys) }) : '') +
+        (cleared.length ? t('settings.toast.clearedKeys', { keys: label(cleared) }) : '')
       const pointerNote = pointerChanged
         ? draft.isCurrent
-          ? `；它现在是「当前使用」的那一套，下一次${spec.activity}按它走`
-          : `；这一档现在没有「当前使用」的方案，${spec.activity}会被拦下，要用的话进某一行的「编辑」勾上再保存`
+          ? t('settings.toast.pointerOn', { activity: spec.activity })
+          : t('settings.toast.pointerOff', { activity: spec.activity })
         : ''
       const staleNote = fresh
         ? ''
-        : '；方案列表这次没跟着刷新，关掉设置窗口重开一次看到的才是磁盘上真实的样子'
+        : t('settings.toast.listStale')
       // 这一句要说的是列表上那一行显示的东西：行标题是模型名优先（讯飞那档没有模型格，改取 AppID），
       // 方案名建那条时按当时的标题落定、之后不跟着改（弹窗里没有改名格），照 `name` 念就成了
       // 「已存好「whisper-large-v3」」、而行上写着刚改的模型名——用户会以为存错了地方。
@@ -752,12 +827,15 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       const rowTitle = profileRowTitle(
         cap,
         row,
-        draft.fields[titleKeyOf(cap, draft.fields)] || '这一套'
+        draft.fields[titleKeyOf(cap, draft.fields)] || t('settings.profile.unnamed')
       )
-      toast.success(`已存好「${rowTitle}」的凭据${keyNote}${pointerNote}${staleNote}`, 6000)
+      toast.success(
+        t('settings.toast.savedProfile', { row: rowTitle, keyNote, pointerNote, staleNote }),
+        6000
+      )
       closeDialog()
     } catch {
-      toast.error('这次保存没能确认。关掉设置窗口重开一次，再看磁盘上是什么样', 9000)
+      toast.error(t('settings.toast.saveUnconfirmed'), 9000)
     } finally {
       setDraftSaving(false)
     }
@@ -769,12 +847,14 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
   ): Promise<boolean> => {
     if (!api) return false
     const deleted = profiles?.profiles[cap].find((profile) => profile.id === profileId)
-    const deletedName = profileRowTitle(cap, deleted, '这一套')
+    const deletedName = profileRowTitle(cap, deleted, t('settings.profile.unnamed'))
     // 「含它保存的 API Key」要说得有条件：这一套没填过密文时（自建网关、或只填了地址的草稿），
     // 括号里那句就是凭空多出来的恐吓，用户会以为删掉了一把还在别处用的密钥。
     // 存了哪几把按磁盘上的状态念（讯飞那档可能是两把），一律说「API Key」对只有 APISecret 的那条是错话
     const savedLabels = savedSecretLabels(cap, deleted)
-    const keyTail = savedLabels.length ? `（含它保存的 ${savedLabels.join('、')}）` : ''
+    const keyTail = savedLabels.length
+      ? t('settings.toast.keysIncluded', { keys: savedLabels.join(t('ui.join.dun')) })
+      : ''
     const view = await runProfileAction(() => api.deleteProfile(cap, profileId))
     if (!view) return false
     refreshVoicePage(cap)
@@ -785,16 +865,16 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     // 照那个顺序说就成了「列表照旧」——而列表刚刚空了
     let tail: string
     if (view.profiles[cap].length === 0)
-      tail = `${spec.activity}现在一条方案都没有了：点「新建API接入」，在弹窗里填好那几格再点「保存」`
+      tail = t('settings.toast.deletedLast', { activity: spec.activity })
     else {
       const current = view.profiles[cap].find(
         (profile) => profile.id === view.defaultProfileId[cap]
       )
       tail = current
-        ? `当前使用的还是「${profileRowTitle(cap, current)}」那一条，它一个字没动`
-        : `这几套里现在没有「当前使用」的那一条，${spec.activity}会被拦下：进某一行的「编辑」勾上再保存`
+        ? t('settings.toast.deletedKeepsCurrent', { row: profileRowTitle(cap, current) })
+        : t('settings.toast.deletedNoCurrent', { activity: spec.activity })
     }
-    toast.success(`已删掉「${deletedName}」${keyTail}，${tail}`, 6000)
+    toast.success(t('settings.toast.deleted', { row: deletedName, keyTail, tail }), 6000)
     return true
   }
 
@@ -832,14 +912,10 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         if (saved === null) {
           // 读失败现在回 null（IPC 收口后不再 reject，见 ipc/guard.ts）。表单会落满默认值，
           // 用户看着像「磁盘上本来就是这些」，顺手点保存就把真那份盖掉了——这句必须在他动手前说
-          toast.error(
-            '设置读不出来。下面显示的是默认值，先别保存，否则会覆盖磁盘上那份。',
-            15000,
-            {
-              label: '打开数据目录',
-              onClick: () => void openUserDataDirectory(),
-            }
-          )
+          toast.error(t('settings.toast.settingsReadFailed'), 15000, {
+            label: t('settings.action.openDataDir'),
+            onClick: () => void openUserDataDirectory(),
+          })
         } else if (Object.keys(saved).length > 0) {
           // 只挑全局段那几格（GLOBAL_VALUE_KEYS 那份名单）。脱敏视图里还带着各档「当前使用」
           // 那条投影出来的凭据（地址／模型／服务商），那些住在列表那一行上、要改走弹窗，
@@ -872,10 +948,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         // 回到页面上看到的还是开设置之前那份清单。
         applyProfiles(view)
       } else if (settingsRead) {
-        toast.error(
-          '配置方案列表这次没读出来。下面那几个全局字段是真值，方案没丢；新建 / 编辑 / 删除先不要用，关掉设置窗口重开一次再看',
-          15000
-        )
+        toast.error(t('settings.toast.profilesReadFailed'), 15000)
       }
     })()
   }, [tab, api, hydrated])
@@ -903,7 +976,8 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
           const snapshot = await api.getYtDlpLocal()
           setYtDlpLocal(snapshot)
           // 版本栏只会说「读不出来」，原因（多半是那份二进制被系统拦住执行）得靠 toast 才看得到
-          if (snapshot.error) toast.error(`链接解析组件读不出来：${snapshot.error}`, 10000)
+          if (snapshot.error)
+            toast.error(t('settings.ytdlp.readFailed', { error: snapshot.error }), 10000)
         } catch (err) {
           setYtDlpLocal({
             info: null,
@@ -930,7 +1004,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       // 界面上填的内容原样留着，用户修好磁盘空间或权限后可以直接再点一次。
       if (result?.saveError) {
         toast.error(result.saveError, 15000, {
-          label: '打开数据目录',
+          label: t('settings.action.openDataDir'),
           onClick: handleOpenUserDataDirectory,
         })
         return
@@ -939,6 +1013,13 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       // 这台机器能不能加密，以刚写盘那次的回话为准（前一次不可用、这一次又活了的情况真实存在）
       if (result?.settings) setEncryptable(result.settings.keyEncryptionAvailable !== false)
       if (tab === 'theme') setTheme(themeValue as 'light' | 'dark')
+      // 界面语言跟着这一次保存生效（口径同主题：点保存才动界面）。磁盘那份是上面 `saveSettings` 写的，
+      // 这里只把内存与镜像对齐——换完立刻看见，不用重开弹窗。在别的 Tab 保存时这一句是空转：
+      // `values.uiLanguage` 是从磁盘回填的那一份，跟当前语言本来就一致。
+      const nextLocale: Locale = values.uiLanguage === 'en' ? 'en' : 'zh'
+      if (useLocaleStore.getState().locale !== nextLocale) {
+        useLocaleStore.getState().setLocale(nextLocale)
+      }
       // 配音页抬头的档位只在「进页」时读一次设置（useVoiceStudioStore.setTab → loadConfig），
       // 就地保存不重读就会继续显示刚换掉的那一档，看着像没保存上。这里替用户补读一次。
       if (tab === 'tts') void useVoiceStudioStore.getState().loadConfig()
@@ -946,21 +1027,21 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       if (result?.error) {
         toast.error(result.error, 9000)
       } else if (result?.tierRestart === 'done') {
-        toast.success('设置已保存，本地引擎已按新档位重启')
+        toast.success(t('settings.toast.savedRestarted'))
       } else {
-        toast.success('设置已保存')
+        toast.success(t('settings.toast.saved'))
       }
       // 门面这件事单独一条，不并进上面那句：一句里塞两件事就会漏一种（既换档位又切开关那一次，
       // 谁被吞掉都不显眼）。agentNote 那条是「磁盘上存对了、门面没起来」，必须盖过成功那句——
       // 用户下一步就是去终端敲 vv，红着报错比一句含糊的「已保存」有用。
       if (result?.agentApi === 'on') {
         if (result.agentNote) toast.error(result.agentNote, 12000)
-        else toast.success('本机 agent 入口已打开，命令行和 MCP 客户端现在能连上这个应用了', 8000)
+        else toast.success(t('settings.toast.agentOn'), 8000)
       } else if (result?.agentApi === 'off') {
-        toast.success('本机 agent 入口已关闭，那个监听端口和它的凭据都收回了', 8000)
+        toast.success(t('settings.toast.agentOff'), 8000)
       }
     } catch {
-      toast.error('保存失败')
+      toast.error(t('settings.toast.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -1111,8 +1192,8 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         ...prev,
         [kind]: {
           level: 'fail',
-          title: '测试没能跑完',
-          message: '应用内部出错，请关闭设置窗口后重试',
+          title: t('settings.test.failTitle'),
+          message: t('settings.test.failMessage'),
         } as TestOutcome,
       }))
     } finally {
@@ -1132,13 +1213,13 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     try {
       const result = await api.restartLocalEngine()
       if (result.ok) {
-        toast.success('本地引擎已重启，可以直接开始转写')
+        toast.success(t('settings.toast.engineRestarted'))
         await handleTestConnection('asr')
       } else {
-        toast.error(result.error || '本地引擎重启失败，请稍后再试', 8000)
+        toast.error(result.error || t('settings.toast.engineRestartFailed'), 8000)
       }
     } catch {
-      toast.error('本地引擎重启失败。可在「关于与更新 → 打开日志文件夹」取日志后重新安装', 8000)
+      toast.error(t('settings.toast.engineRestartLogs'), 8000)
     } finally {
       restartingRef.current = false
       setRestarting(false)
@@ -1159,15 +1240,15 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     try {
       const result = await api.restartLocalVoiceEngine()
       if (result.ok) {
-        toast.success('本地配音引擎已重启，可以去配音页直接跑')
+        toast.success(t('settings.toast.voiceEngineRestarted'))
         // 重问一次状态刷新「组件在不在、端口活不活」。模型是第一次真合成才进内存的，重启后
         // /health 那一栏仍是 0，此时音色列表用的是档位表里那份实测值——不是「只列得出一个」。
         setVoiceStateTick((prev) => prev + 1)
       } else {
-        toast.error(result.error || '本地配音引擎重启失败，请稍后再试', 8000)
+        toast.error(result.error || t('settings.toast.voiceEngineRestartFailed'), 8000)
       }
     } catch {
-      toast.error('本地配音引擎重启失败。可在「关于与更新 → 打开日志文件夹」取日志后重新下载组件', 8000)
+      toast.error(t('settings.toast.voiceEngineRestartLogs'), 8000)
     } finally {
       restartingVoiceRef.current = false
       setRestartingVoice(false)
@@ -1180,23 +1261,27 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     try {
       const result = await api.checkDictionaryUpdate()
       if (result.error) {
-        toast.error(`检查词库更新失败：${result.error}`)
+        toast.error(t('settings.toast.dictCheckError', { error: result.error }))
         return
       }
       if (!result.hasUpdate) {
-        toast.info('词库已是最新版本')
+        toast.info(t('settings.toast.dictLatest'))
         return
       }
-      toast.loading('正在下载词库更新...')
+      toast.loading(t('settings.toast.dictDownloading'))
       const download = await api.downloadDictionaryUpdate()
       if (download.success) {
-        toast.success('词库更新成功')
+        toast.success(t('settings.toast.dictUpdated'))
         await loadDictVersion()
       } else {
-        toast.error(`词库更新失败：${download.error || '未知错误'}`)
+        toast.error(
+          t('settings.toast.dictUpdateFailed', {
+            error: download.error || t('settings.common.unknownError'),
+          })
+        )
       }
     } catch {
-      toast.error('检查词库更新失败')
+      toast.error(t('settings.toast.dictCheckFailed'))
     } finally {
       setDictUpdating(false)
     }
@@ -1214,22 +1299,25 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       // 检查那一步顺带把本机快照也带回来了；信封里的 error 是「清单/网络」的原因，与本机探测无关，故留 null
       if (result.local) setYtDlpLocal({ info: result.local, error: null })
       if (!result.ok) {
-        toast.error(result.error || '检查链接解析组件更新失败', 8000)
+        toast.error(result.error || t('settings.ytdlp.checkFailed'), 8000)
         return
       }
       setYtDlpRemote(result.remote ?? null)
       setYtDlpHasUpdate(!!result.hasUpdate)
       if (result.hasUpdate) {
-        toast.info(`链接解析组件可更新到 ${result.remote?.version}`, 6000)
+        toast.info(t('settings.ytdlp.available', { version: result.remote?.version ?? '' }), 6000)
       } else {
         // 清单可能比本机这版还旧，那句「已是最新」要带上当前的版本号，否则用户无从判断自己在用哪版
         toast.info(
-          `链接解析组件无需更新（本机 ${result.local?.version ?? '版本未知'}，清单 ${result.remote?.version}）`,
+          t('settings.ytdlp.upToDate', {
+            local: result.local?.version ?? t('settings.common.versionUnknown'),
+            remote: result.remote?.version ?? '',
+          }),
           6000
         )
       }
     } catch {
-      toast.error('检查链接解析组件更新失败：应用内部出错', 8000)
+      toast.error(t('settings.ytdlp.checkFailedInternal'), 8000)
     } finally {
       setYtDlpChecking(false)
     }
@@ -1247,25 +1335,26 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     try {
       const result = await api.applyYtDlpUpdate()
       if (result.success) {
-        toast.success(`链接解析组件已更新到 ${result.version}，下次解析链接就用它`, 8000)
+        toast.success(t('settings.ytdlp.updated', { version: result.version ?? '' }), 8000)
         // 换的是 userData/bin 里的那一份，本机生效版本随之改变，要重新探一次再显示
         setYtDlpHasUpdate(false)
         const snapshot = await api.getYtDlpLocal()
         setYtDlpLocal(snapshot)
-        if (snapshot.error) toast.error(`更新装上了，但本机这版读不出来：${snapshot.error}`, 10000)
+        if (snapshot.error)
+          toast.error(t('settings.ytdlp.installedUnread', { error: snapshot.error }), 10000)
       } else if (result.systemSettingsHint) {
         // 与链接解析失败同一套处理：主进程判定「像是系统拦住执行」时才给一键直达隐私设置的入口
-        toast.error(result.error || '链接解析组件更新失败', 10000, {
-          label: '打开隐私设置',
+        toast.error(result.error || t('settings.ytdlp.updateFailed'), 10000, {
+          label: t('settings.action.openPrivacy'),
           onClick: () => {
             void api.openSystemSettings()
           },
         })
       } else {
-        toast.error(result.error || '链接解析组件更新失败', 10000)
+        toast.error(result.error || t('settings.ytdlp.updateFailed'), 10000)
       }
     } catch {
-      toast.error('链接解析组件更新失败：应用内部出错', 8000)
+      toast.error(t('settings.ytdlp.updateFailedInternal'), 8000)
     } finally {
       unsubscribe?.()
       setYtDlpProgress(null)
@@ -1282,14 +1371,16 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
   const toastReleasePageUnavailable = (reason?: string | null) => {
     const releasePage = 'https://github.com/DaQI-X/Vv-Transcribe/releases/latest'
     toast.error(
-      `连不上发布服务器（多为国内直连 GitHub 过慢所致）${reason ? `，主进程那边的原话是：${reason}` : ''}。可复制发布页地址，开网络加速后用浏览器下载，或访问官网 vvscribe.com`,
+      t('settings.update.unreachable', {
+        reason: reason ? t('settings.update.unreachableReason', { reason }) : '',
+      }),
       9000,
       {
-        label: '复制发布页',
+        label: t('settings.action.copyReleasePage'),
         onClick: async () => {
           try {
             await navigator.clipboard.writeText(releasePage)
-            toast.success('发布页地址已复制，可在浏览器粘贴打开')
+            toast.success(t('settings.update.releaseCopied'))
           } catch {
             void handleOpenExternal(releasePage)
           }
@@ -1308,9 +1399,9 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         // 绝不能落到下面那句「当前已是最新版本」——那是没查出来，不是查过了发现没有新版
         toastReleasePageUnavailable(info.error)
       } else if (info.hasUpdate) {
-        toast.info(`发现新版本 v${info.latestVersion}`)
+        toast.info(t('settings.update.found', { version: info.latestVersion }))
       } else {
-        toast.info(`当前已是最新版本（v${info.currentVersion}）`)
+        toast.info(t('settings.update.latest', { version: info.currentVersion }))
       }
     } catch {
       toastReleasePageUnavailable()
@@ -1324,10 +1415,14 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     try {
       const result = await api.openLogDirectory()
       if (!result.success) {
-        toast.error(`打开日志文件夹失败：${result.error || '未知原因'}`)
+        toast.error(
+          t('settings.log.openFailedReason', {
+            error: result.error || t('settings.common.unknownReason'),
+          })
+        )
       }
     } catch {
-      toast.error('打开日志文件夹失败')
+      toast.error(t('settings.log.openFailed'))
     }
   }
 
@@ -1340,9 +1435,9 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
   const copyContactEmail = async (email: string) => {
     try {
       await navigator.clipboard.writeText(email)
-      toast.success(`邮箱地址已复制：${email}`)
+      toast.success(t('settings.contact.emailCopied', { email }))
     } catch {
-      toast.error(`复制失败，请手动记下：${email}`)
+      toast.error(t('settings.contact.copyFailed', { email }))
     }
   }
 
@@ -1352,20 +1447,23 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       const result = await api.contactDeveloper()
       if (!result.success) {
         // 系统没配默认邮件客户端时 openExternal 会直接失败，此时复制地址是唯一出路
-        toast.error(`打不开邮件客户端：${result.error || '系统可能没有默认的邮件应用'}`, 9000, {
-          label: '复制邮箱地址',
-          onClick: () => copyContactEmail(result.email || CONTACT_EMAIL),
-        })
+        toast.error(
+          t('settings.contact.clientBlocked', {
+            reason: result.error || t('settings.contact.noMailApp'),
+          }),
+          9000,
+          {
+            label: t('settings.action.copyEmail'),
+            onClick: () => copyContactEmail(result.email || CONTACT_EMAIL),
+          }
+        )
         return
       }
       // 成功只代表「已经把 mailto 交给系统」，macOS 上没装邮件应用时也不会报错，
       // 所以不把话说成「已打开写信窗口」；面板上的「复制邮箱地址」就是留好的退路。
-      toast.info(
-        '已把邮件交给系统默认邮件客户端。若没有任何反应，说明没配默认邮件应用，可点「复制邮箱地址」自行发送',
-        9000
-      )
+      toast.info(t('settings.contact.handoff'), 9000)
     } catch {
-      toast.error('唤起邮件客户端失败')
+      toast.error(t('settings.contact.launchFailed'))
     }
   }
 
@@ -1384,27 +1482,34 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
       const result = await api.exportDiagnostics()
       if (result.canceled) return
       if (!result.success) {
-        toast.error(`导出诊断包失败：${result.error || '未知原因'}`, 9000, {
-          label: '复制邮箱地址',
-          onClick: () => copyContactEmail(result.email || CONTACT_EMAIL),
-        })
-        return
-      }
-      const saved = `已导出诊断包 ${result.name ?? ''}${
-        typeof result.bytes === 'number' ? `（${formatBytes(result.bytes)}）` : ''
-      }`
-      if (result.mailError) {
-        // 不塞 action：`toast.info` 没有这个槽，而同一栏顶上那颗「复制邮箱地址」一直在屏幕上，
-        // 比一颗 12 秒后会消失的按钮靠得住。话术跟 handleContactDeveloper 那一句保持一致。
-        toast.info(
-          `${saved}。邮件客户端没能打开（${result.mailError}），可点「复制邮箱地址」自己把这封信发出去并附上它`,
-          12000
+        toast.error(
+          t('settings.diag.exportFailedReason', {
+            reason: result.error || t('settings.common.unknownReason'),
+          }),
+          9000,
+          {
+            label: t('settings.action.copyEmail'),
+            onClick: () => copyContactEmail(result.email || CONTACT_EMAIL),
+          }
         )
         return
       }
-      toast.success(`${saved}，把它附在邮件里`, 9000)
+      const saved = t('settings.diag.exported', {
+        name: result.name ?? '',
+        size:
+          typeof result.bytes === 'number'
+            ? t('settings.diag.exportedSize', { bytes: formatBytes(result.bytes) })
+            : '',
+      })
+      if (result.mailError) {
+        // 不塞 action：`toast.info` 没有这个槽，而同一栏顶上那颗「复制邮箱地址」一直在屏幕上，
+        // 比一颗 12 秒后会消失的按钮靠得住。话术跟 handleContactDeveloper 那一句保持一致。
+        toast.info(t('settings.diag.mailBlocked', { saved, reason: result.mailError }), 12000)
+        return
+      }
+      toast.success(t('settings.diag.attach', { saved }), 9000)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '导出诊断包失败')
+      toast.error(err instanceof Error ? err.message : t('settings.diag.exportFailed'))
     } finally {
       setDiagnosticsBusy(false)
     }
@@ -1414,7 +1519,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
     if (!api) return
     const result = await api.openExternal(url)
     if (!result.success) {
-      toast.error(`打开链接失败：${result.error}`)
+      toast.error(t('settings.feedback.openLinkFailed', { error: result.error ?? '' }))
     }
   }
 
@@ -1458,16 +1563,17 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
    * 这个 Tab 上还有没有「右下角那颗保存设置」写得到的字段。
    * 校对一档从第⑧步起一个全局字段都没有（服务商／地址／Key／模型四格全住在弹窗里，当场落盘），
    * 那里再留一颗按钮，点下去弹的是「设置已保存」——而盘上什么都没变。
-   * 关于页从 #385 起按平台分叉：macOS 上那一格「本机 agent 入口」走的就是这颗按钮（保存即生效，
-   * 不用重启），所以那里要有；另外两个平台那一格根本不出现，于是「什么都没得保存」的旧判断继续成立。
+   * 关于页从 #385 起按平台分叉：随包带 `vv` 客户端的那个平台（mac 与 Windows，#378）上，
+   * 那一格「本机 agent 入口」走的就是这颗按钮（保存即生效，不用重启），所以那里要有；
+   * 没有那一格的平台上「什么都没得保存」的旧判断继续成立。
    */
-  const hasPanelFields = tab !== 'ai' && (tab !== 'about' || isMac)
+  const hasPanelFields = tab !== 'ai' && (tab !== 'about' || hasAgentEntry)
 
   return (
     <div className="settings-overlay" onClick={requestClose}>
       <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="settings-modal__header">
-          <span className="settings-modal__title">{TAB_TITLES[tab]}</span>
+          <span className="settings-modal__title">{tabTitleKey ? t(tabTitleKey) : null}</span>
           <button className="settings-modal__close" onClick={requestClose}>
             <X size={16} />
           </button>
@@ -1477,22 +1583,20 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
           {tab === 'asr' && (
             <>
               <div className="settings-form-group">
-                <label className="settings-form-label">转写模式</label>
+                <label className="settings-form-label">{t('settings.asr.modeLabel')}</label>
                 <select
                   className="settings-form-select"
                   value={values.asrProvider}
                   onChange={(e) => handleAsrProviderChange(e.target.value)}
                 >
-                  <option value="local">本地转写（默认）</option>
-                  <option value="cloud">云端优先（需配置 API Key）</option>
+                  <option value="local">{t('settings.asr.modeLocal')}</option>
+                  <option value="cloud">{t('settings.asr.modeCloud')}</option>
                 </select>
-                <span className="settings-form-hint">
-                  决定音频在本机转还是发去云端，对整个应用生效。选「云端优先」才会出现下面的方案列表
-                </span>
+                <span className="settings-form-hint">{t('settings.asr.modeHint')}</span>
               </div>
               {values.asrProvider !== 'cloud' && (
                 <div className="settings-form-group">
-                  <label className="settings-form-label">本地模型档位</label>
+                  <label className="settings-form-label">{t('settings.asr.tierLabel')}</label>
                   <select
                     className="settings-form-select"
                     value={values.asrLocalModel}
@@ -1500,7 +1604,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                   >
                     {LOCAL_MODEL_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {t(opt.labelKey)}
                       </option>
                     ))}
                   </select>
@@ -1513,7 +1617,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 </div>
               )}
               <div className="settings-form-group">
-                <label className="settings-form-label">转写语言</label>
+                <label className="settings-form-label">{t('settings.asr.langLabel')}</label>
                 <select
                   className="settings-form-select"
                   value={values.asrLanguage}
@@ -1530,8 +1634,8 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     ? // 这一格对讯飞那一条是空的：它的上传参数只收 autodialect／autominor，
                       // Whisper 那套语言短码发过去是一条 100020。不说清楚，用户会把一次方言识别
                       // 失败算到这一格头上，然后在这里反复改一个发不出去的值
-                      `「当前使用」那一条是${asrVendorName}：这一家自己判语种，这一格发不过去，选什么都不影响它的结果。换成别的那一家时才按这里选的语言转写。非中文暂不支持本地校对（误听表和词库都是中文的），要走「校对配置」里的 AI 校对`
-                    : '本地和云端都按这个语言转写，保存后对下一次生效。选错会整段跑偏、甚至输出成另一种语言的翻译；非中文暂不支持本地校对（误听表和词库都是中文的），要走「校对配置」里的 AI 校对'}
+                      t('settings.asr.langHintVendor', { vendor: asrVendorName })
+                    : t('settings.asr.langHint')}
                 </span>
               </div>
               {values.asrProvider === 'cloud' && (
@@ -1547,7 +1651,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 />
               )}
               <div className="settings-form-group">
-                <label className="settings-form-label">配置自检</label>
+                <label className="settings-form-label">{t('settings.test.label')}</label>
                 <button
                   type="button"
                   onClick={() => handleTestConnection('asr')}
@@ -1557,10 +1661,10 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 >
                   <Plug size={12} />
                   {testingKind === 'asr'
-                    ? '检查中...'
+                    ? t('settings.common.checking')
                     : values.asrProvider === 'cloud'
-                      ? '测试连接'
-                      : '检查引擎状态'}
+                      ? t('settings.test.testConnection')
+                      : t('settings.test.engineStatus')}
                 </button>
                 {values.asrProvider !== 'cloud' && (
                   <button
@@ -1571,7 +1675,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 8 }}
                   >
                     <RotateCcw size={12} />
-                    {restarting ? '重启中…' : '重启本地引擎'}
+                    {restarting ? t('settings.common.restarting') : t('settings.test.restartEngine')}
                   </button>
                 )}
                 <span className="settings-form-hint">
@@ -1581,9 +1685,13 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                       : asrAsync
                         ? // 这一家不是「一发请求就有结论」：先上传换订单号，再轮询到对方出结果。
                           // 不说清等待量，用户会在第一分钟就认定按钮坏了、再点一次
-                          `按「当前使用」那一套（${profileRowTitle('asr', asrRow, '没填 AppID')}）已保存的地址与三样凭据真实走一次：上传一份静音样本换订单号，再轮询到出结果，最长等 3 分钟——按钮一直转不是卡住了，花费可忽略。弹窗里没点「保存」的那些字不算`
-                        : `按「当前使用」那一套（${profileRowTitle('asr', asrRow, '没填模型')}）已保存的地址、模型和 Key 真实走一次转写接口：上传 1 秒静音，花费可忽略。弹窗里没点「保存」的那些字不算`
-                    : '只检查本机引擎是否在线，不发网络请求；引擎没起来点「重启本地引擎」，不用退出应用'}
+                          t('settings.test.asrAsyncHint', {
+                            row: profileRowTitle('asr', asrRow, t('settings.test.rowNoAppId')),
+                          })
+                        : t('settings.test.asrSyncHint', {
+                            row: profileRowTitle('asr', asrRow, t('settings.test.rowNoModel')),
+                          })
+                    : t('settings.test.asrLocalHint')}
                 </span>
                 {testResults.asr && <TestResultView result={testResults.asr} />}
               </div>
@@ -1605,7 +1713,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 onDelete={(profileId) => handleDeleteProfile('ai', profileId)}
               />
               <div className="settings-form-group">
-                <label className="settings-form-label">配置自检</label>
+                <label className="settings-form-label">{t('settings.test.label')}</label>
                 <button
                   type="button"
                   onClick={() => handleTestConnection('ai')}
@@ -1614,20 +1722,22 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
                   <Plug size={12} />
-                  {testingKind === 'ai' ? '检查中...' : '测试连接'}
+                  {testingKind === 'ai' ? t('settings.common.checking') : t('settings.test.testConnection')}
                 </button>
                 <span className="settings-form-hint">
                   {!aiRow
                     ? testBlockedHint('ai')
-                    : `按「当前使用」那一套（${profileRowTitle('ai', aiRow, '没填模型')}）已保存的地址、模型和 Key 发一条最短的校对请求（花费可忽略），确认这个模型能按我们的 JSON 格式返回。弹窗里没点「保存」的那些字不算`}
+                    : t('settings.test.aiHint', {
+                        row: profileRowTitle('ai', aiRow, t('settings.test.rowNoModel')),
+                      })}
                 </span>
                 {testResults.ai && <TestResultView result={testResults.ai} />}
               </div>
               <div className="settings-form-group">
-                <label className="settings-form-label">本地词典</label>
+                <label className="settings-form-label">{t('settings.dict.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 11, color: '#9AA5B8' }}>
-                    {dictVersion ? `v${dictVersion}` : '未加载'}
+                    {dictVersion ? `v${dictVersion}` : t('settings.dict.notLoaded')}
                   </span>
                   <button
                     type="button"
@@ -1635,7 +1745,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     disabled={dictUpdating}
                     className="settings-modal__dict-update-btn"
                   >
-                    {dictUpdating ? '检查中...' : '检查更新'}
+                    {dictUpdating ? t('settings.common.checking') : t('settings.common.checkUpdate')}
                   </button>
                 </div>
               </div>
@@ -1645,7 +1755,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
           {tab === 'tts' && (
             <>
               <div className="settings-form-group">
-                <label className="settings-form-label">配音引擎</label>
+                <label className="settings-form-label">{t('settings.tts.engineLabel')}</label>
                 <select
                   className="settings-form-select"
                   value={ttsLocal ? 'local' : 'cloud'}
@@ -1653,19 +1763,23 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 >
                   {/* 括号只写「这一档要不要准备东西」，不写钱：默认档是云端（settingsService 的
                       ttsEngine 默认值就是 cloud），本地档的前置条件是按需组件下载。 */}
-                  <option value="cloud">云端接口（默认）</option>
-                  <option value="local">本地配音（需下载引擎和模型）</option>
+                  <option value="cloud">{t('settings.tts.engineCloud')}</option>
+                  <option value="local">{t('settings.tts.engineLocal')}</option>
                 </select>
                 <span className="settings-form-hint">
-                  {/* 整句写成一个模板字符串：JSX 里的换行会变成一个空格，落在中文标点后头特别显眼 */}
-                  {`本地这一档的引擎二进制和模型都不在安装包里，要先在「设置 → 关于与更新 → 按需组件」里下载。引擎是「${ENGINE_BINARY_ROW_NAME}」那一行（${binaryManifestTag(localVoiceState?.binaryInManifest ?? null)}），模型那一行的名字就是下面「本地模型」里选中的那一档。切到这里不会立刻拉起引擎——第一次配音时才启动，那时第一次会多花几秒解包和读模型。`}
+                  {/* 整句在字典里占一行，不在 JSX 里拼：相邻两个 {} 之间那行空白会被 JSX 整段丢掉，
+                      中文读着正好、英文就粘成一句；真要留白走 sentenceGap()，别靠换行 */}
+                  {t('settings.tts.engineHint', {
+                    engine: engineBinaryRowName(),
+                    manifest: binaryManifestTag(localVoiceState?.binaryInManifest ?? null),
+                  })}
                 </span>
               </div>
 
               {ttsLocal && (
                 <>
                   <div className="settings-form-group">
-                    <label className="settings-form-label">本地模型</label>
+                    <label className="settings-form-label">{t('settings.tts.modelLabel')}</label>
                     <select
                       className="settings-form-select"
                       value={values.ttsLocalEngine || LOCAL_TTS_DEFAULT_ENGINE}
@@ -1686,20 +1800,22 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     </select>
                     <span className="settings-form-hint">
                       {!localVoiceState
-                        ? '还没读到本机的组件状态——这一档暂时不能配音。'
+                        ? t('settings.tts.stateUnread')
                         : !localVoiceState.binaryPresent
-                          ? `${missingBinaryHint(localVoiceState.binaryInManifest)}。`
+                          ? missingBinaryHint(localVoiceState.binaryInManifest)
                           : localVoiceState.modelPresent[selectedTtsEngine] === false
-                            ? `${missingModelHint(selectedTtsEngine)}。`
-                            : `${localTtsEngineLabel(selectedTtsEngine)}的模型已在磁盘上。换档要点「保存设置」才生效；配音页那次换档只对本次调用有效，不会写回这里。`}
+                            ? missingModelHint(selectedTtsEngine)
+                            : t('settings.tts.modelOnDisk', {
+                                engine: localTtsEngineLabel(selectedTtsEngine),
+                              })}
                       {/* 音色不在这一页（1.1.0）：它是「这一批想听哪一个」，入口只有配音页那一格。
                           这里只把「这一档有几个可挑」说一句，免得用户以为换档之后人还是那几个。 */}
                       {localVoiceState && (
                         <>
                           <br />
                           {(localVoiceState.speakers ?? 0) > 0
-                            ? `这一档共 ${localVoiceState.speakers} 个音色，从 1 开始编号；上游没给音色名字，只能到配音页挨个试听来认。`
-                            : '这一档的音色总数要引擎报一次才知道，所以现在只能按默认那一个算。'}
+                            ? t('settings.tts.voiceCount', { count: localVoiceState.speakers })
+                            : t('settings.tts.voiceCountUnknown')}
                         </>
                       )}
                       {selectedTtsCaveat && <><br />{selectedTtsCaveat}</>}
@@ -1714,7 +1830,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                             className="voice-studio__link"
                             onClick={() => useSettingsModalStore.getState().open('about')}
                           >
-                            去按需组件
+                            {t('settings.tts.goComponents')}
                           </button>
                         )}
                     </span>
@@ -1736,7 +1852,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                 />
               )}
               <div className="settings-form-group">
-                <label className="settings-form-label">配置自检</label>
+                <label className="settings-form-label">{t('settings.test.label')}</label>
                 <button
                   type="button"
                   onClick={() => handleTestConnection('tts')}
@@ -1745,7 +1861,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                 >
                   <Plug size={12} />
-                  {testingKind === 'tts' ? '检查中...' : '测试连接'}
+                  {testingKind === 'tts' ? t('settings.common.checking') : t('settings.test.testConnection')}
                 </button>
                 {ttsLocal && (
                   <button
@@ -1756,45 +1872,60 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 8 }}
                   >
                     <RotateCcw size={12} />
-                    {restartingVoice ? '重启中…' : '重启本地配音引擎'}
+                    {restartingVoice
+                      ? t('settings.common.restarting')
+                      : t('settings.test.restartVoiceEngine')}
                   </button>
                 )}
                 <span className="settings-form-hint">
                   {ttsLocal
-                    ? '按上面选的这一档在本机合成一句话（约 10 个字），不需要先保存。这一档不调接口、不花钱；' +
-                      '引擎还没下载或模型还没下载时会直接告诉你缺哪一样，不用等配音跑失败。' +
-                      '引擎端口被上一代占住、启动后秒退这类情况点「重启本地配音引擎」，不用退出应用重开——' +
-                      '重启用的是已保存的那一档，表单里换了没保存不算。'
+                    ? t('settings.test.ttsLocalHint')
                     : !ttsRow
                       ? testBlockedHint('tts')
-                      : `按「当前使用」那一套（「${ttsVendor}」 · ${profileRowTitle('tts', ttsRow, '没填模型')}）已保存的地址、模型和 Key 合成一句话（约 10 个字），确认这一套能出音频。` +
+                      : t('settings.test.ttsCloudHint', {
+                          vendor: ttsVendor,
+                          row: profileRowTitle('tts', ttsRow, t('settings.test.rowNoModel')),
+                        }) +
+                        sentenceGap() +
                         // 音色这一格 1.1.0 从这一页摘掉了，所以这里要说清「这次那个音色是从哪来的」：
                         // 收空音色的家跟磁盘上那一份；不收的家用主进程那份**有出处**的系统音色
                         // （MiniMax 是本机真 Key 实测过的，豆包是原厂 2.0 音色表第一行）；
                         // 连出处都没有（百炼）就直说这颗按钮测不了这一套，别把人绕到配音页填一个传不过来的值。
                         (ttsVoiceRequired
                           ? ttsProbeVoice
-                            ? `这一家不收空音色，而这一页没有音色格，所以自检用应用补的那一个系统音色「${ttsProbeVoice}」——验的是地址、Key 和模型这三样；你在字幕配音页填的那个音色听不听得到，要到那一页点「试听」才验得到。`
-                            : `这一家不收空音色，而这一页没有音色格，应用也不替你猜一个没有出处的音色 id，所以这颗按钮测不了这一套：要验地址、Key 和模型，去字幕配音页的「音色」那一格填一个（例如 ${ttsVoiceExample(ttsRow.values.ttsProvider)}）再点「试听」——那一次用的就是这套方案。`
-                          : '音色跟磁盘上那一份走——1.1.0 起这一页没有音色格了，旧版存过就用它，没存过干脆不发这一项，不影响这次自检。') +
-                        `本次只合成一句，按字符计费的接口上这是最小的一笔；弹窗里没点「保存」的那些字不算，地址和 Key 留空时沿用校对那一套${
-                          ttsOpenaiCompatible ? '' : `——「${ttsVendor}」在校对那边一般没有对应的网关，这两格空着多半就是 404/401，要在这一条里填全`
-                        }。`}
+                            ? t('settings.test.ttsProbeVoice', { voice: ttsProbeVoice })
+                            : t('settings.test.ttsNoProbeVoice', {
+                                voice: ttsVoiceExample(ttsRow.values.ttsProvider),
+                              })
+                          : t('settings.test.ttsVoiceFromDisk')) +
+                        sentenceGap() +
+                        t('settings.test.ttsTail', {
+                          gap: ttsOpenaiCompatible
+                            ? ''
+                            : t('settings.test.ttsVendorGap', { vendor: ttsVendor }),
+                        })}
                 </span>
                 {testResults.tts && <TestResultView result={testResults.tts} />}
               </div>
             </>
           )}
 
-          {tab === 'theme' && <ThemeSettings theme={themeValue} onChange={setThemeValue} />}
+          {tab === 'theme' && (
+            <ThemeSettings
+              theme={themeValue}
+              onChange={setThemeValue}
+              language={values.uiLanguage === 'en' ? 'en' : 'zh'}
+              onLanguageChange={(language) => updateField('uiLanguage', language)}
+            />
+          )}
 
           {tab === 'about' && (
             <>
               <div className="settings-form-group">
-                <label className="settings-form-label">当前版本</label>
+                <label className="settings-form-label">{t('settings.version.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ fontSize: 11, color: '#9AA5B8' }}>
-                    {appVersion ? `v${appVersion}` : '读取中...'}
+                    {appVersion ? `v${appVersion}` : t('settings.common.reading')}
                   </span>
                   <button
                     type="button"
@@ -1802,20 +1933,19 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     disabled={checking}
                     className="settings-modal__dict-update-btn"
                   >
-                    {checking ? '检查中...' : '检查更新'}
+                    {checking ? t('settings.common.checking') : t('settings.common.checkUpdate')}
                   </button>
                 </div>
-                <span className="settings-form-hint">查询 GitHub Release 是否有新版本</span>
+                <span className="settings-form-hint">{t('settings.version.checkHint')}</span>
               </div>
 
               {updateInfo?.hasUpdate && (
                 <div className="settings-update-notice">
                   <div className="settings-update-notice__title">
-                    发现新版本 v{updateInfo.latestVersion}
+                    {t('settings.update.found', { version: updateInfo.latestVersion })}
                   </div>
                   <p className="settings-update-notice__text">
-                    当前版本为 v{updateInfo.currentVersion}
-                    。本应用不自动安装更新，请前往发布页获取最新安装包并覆盖安装。
+                    {t('settings.update.noticeBody', { version: updateInfo.currentVersion })}
                   </p>
                   <div className="settings-update-notice__actions">
                     <button
@@ -1823,28 +1953,36 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                       className="settings-modal__save-btn"
                       onClick={() => handleOpenExternal(updateInfo.downloadUrl)}
                     >
-                      前往发布页下载
+                      {t('settings.update.goSite')}
+                    </button>
+                    {/* 官网那页的版本号是发版时手工同步的，可能比 GitHub 落后一版，所以发布页留在手边 */}
+                    <button
+                      type="button"
+                      className="settings-modal__dict-update-btn"
+                      onClick={() => handleOpenExternal(updateInfo.releaseUrl)}
+                    >
+                      {t('settings.update.goRelease')}
                     </button>
                   </div>
                 </div>
               )}
 
               <div className="settings-form-group">
-                <label className="settings-form-label">链接解析组件</label>
+                <label className="settings-form-label">{t('settings.ytdlp.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 11, color: '#9AA5B8' }}>
                     {ytDlpLocal === null
-                      ? '读取中...'
+                      ? t('settings.common.reading')
                       : ytDlpLocal.info === null
                         ? // 探测这一步炸了（原先这里根本没有失败分支，界面会永远停在「读取中...」演成还在查）
-                          '本机那份读不出来'
-                        : `${ytDlpLocal.info.version ?? '版本未知'}（${
-                            YTDLP_SOURCE_LABEL[ytDlpLocal.info.source]
-                          }${
-                            ytDlpLocal.info.bytes !== null
-                              ? `，${formatBytes(ytDlpLocal.info.bytes)}`
-                              : ''
-                          }）`}
+                          t('settings.ytdlp.localUnread')
+                        : `${ytDlpLocal.info.version ?? t('settings.common.versionUnknown')}${t('ui.paren', {
+                            inner: `${t(YTDLP_SOURCE_LABEL[ytDlpLocal.info.source])}${
+                              ytDlpLocal.info.bytes !== null
+                                ? t('ui.join.comma') + formatBytes(ytDlpLocal.info.bytes)
+                                : ''
+                            }`,
+                          })}`}
                   </span>
                   <button
                     type="button"
@@ -1852,7 +1990,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     disabled={ytDlpChecking || ytDlpApplying}
                     className="settings-modal__dict-update-btn"
                   >
-                    {ytDlpChecking ? '检查中...' : '检查更新'}
+                    {ytDlpChecking ? t('settings.common.checking') : t('settings.common.checkUpdate')}
                   </button>
                   {ytDlpHasUpdate && ytDlpRemote && (
                     <button
@@ -1863,22 +2001,25 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     >
                       {ytDlpApplying
                         ? ytDlpProgress
-                          ? `下载中 ${formatBytes(ytDlpProgress.received)}/${formatBytes(ytDlpProgress.total)}`
-                          : '准备中...'
-                        : `更新到 ${ytDlpRemote.version}（${formatBytes(ytDlpRemote.bytes)}）`}
+                          ? t('settings.ytdlp.downloading', {
+                              received: formatBytes(ytDlpProgress.received),
+                              total: formatBytes(ytDlpProgress.total),
+                            })
+                          : t('settings.ytdlp.preparing')
+                        : t('settings.ytdlp.updateTo', {
+                            version: ytDlpRemote.version,
+                            bytes: formatBytes(ytDlpRemote.bytes),
+                          })}
                     </button>
                   )}
                 </div>
-                <span className="settings-form-hint">
-                  链接转写用的解析规则由它提供，站点改了规则就要换一版组件。更新只替换应用自己那份副本，
-                  不动安装包里的内置版本，失败会自动退回原来的
-                </span>
+                <span className="settings-form-hint">{t('settings.ytdlp.hint')}</span>
               </div>
 
               <ComponentsSection key={componentsKey} />
 
               <div className="settings-form-group">
-                <label className="settings-form-label">运行日志</label>
+                <label className="settings-form-label">{t('settings.log.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <button
                     type="button"
@@ -1887,12 +2028,10 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
                     <FolderOpen size={12} />
-                    打开日志文件夹
+                    {t('settings.log.openFolder')}
                   </button>
                 </div>
-                <span className="settings-form-hint">
-                  转写或校对失败时，把这里的日志文件随邮件发给开发者便于排查
-                </span>
+                <span className="settings-form-hint">{t('settings.log.hint')}</span>
               </div>
 
               {/*
@@ -1902,11 +2041,12 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
               */}
               <LocalDataSection onCleared={() => setComponentsKey((prev) => prev + 1)} />
 
-              {/* 只在 mac 出现：门面三平台都能起，但 `vv` 那层只随 mac 安装包交付，
-                  在没有它的平台上摆这一格就是许一个装不出来的承诺（见 electron-builder.cjs 的 darwin 分支）。 */}
-              {isMac && (
+              {/* 门面三平台都能起，这一格按「这个包里有没有 vv」出现：mac 是 bin/vv、Windows 是
+                  bin/vv.cmd（#378），Linux 两支都不随包，在那里摆这一格就是许一个装不出来的承诺。
+                  见 electron-builder.cjs 里 darwin / win32 那两个 extraResources 分支。 */}
+              {hasAgentEntry && (
                 <div className="settings-form-group">
-                  <label className="settings-form-label">本机 agent 入口</label>
+                  <label className="settings-form-label">{t('settings.agent.label')}</label>
                   <select
                     className="settings-form-select"
                     value={values.agentApi}
@@ -1914,7 +2054,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                   >
                     {AGENT_API_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {t(opt.labelKey)}
                       </option>
                     ))}
                   </select>
@@ -1928,21 +2068,15 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     >
                       <BookOpen size={12} />
-                      查看用法
+                      {t('settings.agent.viewUsage')}
                     </button>
                   </div>
-                  <span className="settings-form-hint">
-                    开＝这台机器上的另一个进程也能把音频交给这个应用转写、拿回字幕：终端里的「vv」命令和
-                    接了 MCP 的 AI 客户端走的就是这一条。边界四条：只监听本机（127.0.0.1，局域网里别人连不进来）；
-                    每次运行一枚随机口令，存在上面「本机数据与缓存」那一栏点名的目录里的一个私有文件，界面上不显示、
-                    也不进诊断包，应用退出就删掉；从这个入口出去的只有文件路径、语言和「用哪一套配置」，
-                    API Key 一个字节都不经过它；关着的时候那个端口根本不存在。点「保存设置」当场生效，不用重启
-                  </span>
+                  <span className="settings-form-hint">{t('settings.agent.hint')}</span>
                 </div>
               )}
 
               <div className="settings-form-group">
-                <label className="settings-form-label">帮助文档</label>
+                <label className="settings-form-label">{t('settings.docs.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <button
                     type="button"
@@ -1951,16 +2085,14 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
                     <BookOpen size={12} />
-                    打开使用文档
+                    {t('settings.docs.open')}
                   </button>
                 </div>
-                <span className="settings-form-hint">
-                  转写、校对、字幕配音的操作步骤与常见问题都写在那里，改内容只改线上那一份
-                </span>
+                <span className="settings-form-hint">{t('settings.docs.hint')}</span>
               </div>
 
               <div className="settings-form-group">
-                <label className="settings-form-label">问题反馈</label>
+                <label className="settings-form-label">{t('settings.feedback.label')}</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <button
                     type="button"
@@ -1970,7 +2102,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
                     <FileDown size={12} />
-                    {diagnosticsBusy ? '生成中...' : '导出诊断包'}
+                    {diagnosticsBusy ? t('settings.feedback.exporting') : t('settings.feedback.export')}
                   </button>
                   <button
                     type="button"
@@ -1979,7 +2111,7 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
                     <Mail size={12} />
-                    发邮件反馈
+                    {t('settings.feedback.mail')}
                   </button>
                   <button
                     type="button"
@@ -1988,14 +2120,11 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
                     <Copy size={12} />
-                    复制邮箱地址
+                    {t('settings.action.copyEmail')}
                   </button>
                   <span style={{ fontSize: 11, color: '#9AA5B8' }}>{CONTACT_EMAIL}</span>
                 </div>
-                <span className="settings-form-hint">
-                  诊断包只有版本与系统、配置摘要（不含 Key）和日志尾部；文件只留在你选的位置，
-                  应用不会自己发出去——附上它比说「转写不准」更好定位
-                </span>
+                <span className="settings-form-hint">{t('settings.feedback.hint')}</span>
               </div>
             </>
           )}
@@ -2004,25 +2133,29 @@ export function SettingsModal({ tab, onClose }: SettingsModalProps) {
         <div className="settings-modal__footer">
           {confirmDiscard ? (
             <>
-              <span className="settings-modal__dirty-tip">有未保存的修改</span>
+              <span className="settings-modal__dirty-tip">{t('settings.footer.dirtyTip')}</span>
               <button
                 onClick={() => setConfirmDiscard(false)}
                 className="settings-modal__cancel-btn"
               >
-                继续编辑
+                {t('settings.footer.keepEditing')}
               </button>
               <button onClick={onClose} className="settings-modal__save-btn">
-                放弃修改
+                {t('settings.footer.discard')}
               </button>
             </>
           ) : (
             <>
               <button onClick={requestClose} className="settings-modal__cancel-btn">
-                {hasPanelFields ? '取消' : '关闭'}
+                {hasPanelFields ? t('settings.footer.cancel') : t('settings.footer.close')}
               </button>
               {hasPanelFields && (
                 <button onClick={handleSave} disabled={saving} className="settings-modal__save-btn">
-                  {saving ? (restartsEngine ? '保存中（重启本地引擎…）' : '保存中...') : '保存设置'}
+                  {saving
+                    ? restartsEngine
+                      ? t('settings.footer.savingRestart')
+                      : t('settings.footer.saving')
+                    : t('settings.footer.save')}
                 </button>
               )}
             </>

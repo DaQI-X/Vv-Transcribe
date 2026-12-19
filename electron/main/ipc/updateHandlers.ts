@@ -1,7 +1,8 @@
 /**
  * 应用更新检查 IPC 处理器
  * 查询 GitHub Release 最新版本并与当前应用版本比较。
- * 不做自动下载/安装（应用未签名，electron-updater 不可用），仅引导用户到 GitHub Release 页下载安装包。
+ * 不做自动下载/安装（应用未签名，electron-updater 不可用），只把人引去下载安装包：首推官网
+ * （那一页按出口选源，境内给镜像），GitHub 发布页作为第二入口留着——两条都回给渲染层，别让界面自己拼 URL。
  *
  * 另一个通道组是 yt-dlp 组件的应用内更新（ytDlp:*）：那个是能真正装上的，
  * 因为它换的是 userData/bin 里的一份工具二进制，不是应用本体。信任模型见 services/ytDlpUpdate.ts。
@@ -27,10 +28,29 @@ import {
   type YtDlpProgress,
 } from '../services/ytDlpUpdate'
 import { logger } from '../services/logger'
+// 反馈邮件的正文与主题也是用户看得见的文字（#256）：主进程按界面语言拼，相对路径引 core（见 guard.ts 同款注释）。
+import { getActiveLocale, t } from '../../../src/i18n/core'
 import { failSuccessError, ipcHandle } from './guard'
 
 const RELEASE_API = 'https://api.github.com/repos/DaQI-X/Vv-Transcribe/releases/latest'
 const RELEASE_PAGE = 'https://github.com/DaQI-X/Vv-Transcribe/releases/latest'
+// 点「去下载」首推官网。理由不是偏好，是可达性：官网那一页会先探出口再选源——境内给 hf-mirror，
+// 境外给 GitHub（见 vv-transcribe-website/app/composables/useDownload.ts，那份注释里记的是境内直连
+// GitHub 只有十几 KB/s、走镜像能跑到 2.5MB/s）。应用自己这一路只有 GitHub，把用户送到那儿，
+// 等于让他点一个境内下载不动的链接。
+//
+// 新版本号仍只问 GitHub：官网那页的 appVersion 是发版时手工同步的（可能落后一版），拿它当权威
+// 会把「已经发了但站没跟上」判成「已是最新」。所以下载一站给了官网之后，GitHub 的 html_url
+// 降级成第二颗按钮留着，两个值都由这里回给渲染层——界面不许自己拼 URL。
+//
+// 语言跟界面走：站点是 prefix_except_default，英文那份在 /en/，中文在根路径（两个都线上核过有
+// #download 那一段）。取的是主进程当前生效的界面语言，也就是点保存之后那份——
+// 卡片上的文字本身也是按它渲染的，二者必须同源。
+function siteDownloadUrl(): string {
+  return getActiveLocale() === 'en'
+    ? 'https://vvscribe.com/en/#download'
+    : 'https://vvscribe.com/#download'
+}
 
 // 仅允许打开白名单域名，防止渲染进程传入任意 URL 造成开放跳转
 export const ALLOWED_HOSTS = [
@@ -54,6 +74,8 @@ export interface UpdateInfo {
   latestVersion: string
   hasUpdate: boolean
   downloadUrl: string
+  /** GitHub 发布页：官网那页的版本号是发版时手工同步的，这一条是「版本号已经变了、官网还没跟上」时的兜底 */
+  releaseUrl: string
   /** 问不出新版本时的原话；null＝这次真的问到了。界面必须读它，否则失败会被显示成「已是最新版」 */
   error: string | null
 }
@@ -93,11 +115,19 @@ export interface DiagnosticsExportResult {
  * 两条通道各拼一份的话，将来换收件人就会换漏一边。
  */
 function feedbackMailto(bodyTail: string): string {
-  const env = [`应用版本：v${app.getVersion()}`, `系统：${process.platform} ${process.arch} / ${process.getSystemVersion()}`, bodyTail].join('\n')
+  const env = [
+    t('main.misc.mailVersion', { version: app.getVersion() }),
+    t('main.misc.mailSystem', {
+      platform: process.platform,
+      arch: process.arch,
+      systemVersion: process.getSystemVersion(),
+    }),
+    bodyTail,
+  ].join('\n')
   return (
     `mailto:${CONTACT_EMAIL}` +
-    `?subject=${encodeURIComponent(`Vv Transcribe v${app.getVersion()} 问题反馈`)}` +
-    `&body=${encodeURIComponent('请描述：在哪一步失败、上传的是什么素材、预期结果是什么。\n\n\n' + env)}`
+    `?subject=${encodeURIComponent(t('main.misc.mailSubject', { version: app.getVersion() }))}` +
+    `&body=${encodeURIComponent(t('main.misc.mailDescribe') + '\n\n\n' + env)}`
   )
 }
 
@@ -150,18 +180,19 @@ export function registerUpdateHandlers() {
           headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'vv-transcribe' },
         })
         if (!response.ok) {
-          throw new Error(`GitHub API 返回 ${response.status}`)
+          throw new Error(t('main.misc.githubStatus', { status: response.status }))
         }
         const data = (await response.json()) as { tag_name?: string; html_url?: string }
         const latestVersion = (data.tag_name || '').replace(/^v/, '')
         if (!latestVersion) {
-          throw new Error('无法解析最新版本号')
+          throw new Error(t('main.misc.noLatestVersion'))
         }
         return {
           currentVersion,
           latestVersion,
           hasUpdate: isNewer(parseVersion(latestVersion), parseVersion(currentVersion)),
-          downloadUrl: data.html_url || RELEASE_PAGE,
+          downloadUrl: siteDownloadUrl(),
+          releaseUrl: data.html_url || RELEASE_PAGE,
           error: null,
         }
       } finally {
@@ -173,7 +204,8 @@ export function registerUpdateHandlers() {
       currentVersion: app.getVersion(),
       latestVersion: '',
       hasUpdate: false,
-      downloadUrl: RELEASE_PAGE,
+      downloadUrl: siteDownloadUrl(),
+      releaseUrl: RELEASE_PAGE,
       error: message,
     })
   )
@@ -213,10 +245,10 @@ export function registerUpdateHandlers() {
       try {
         parsed = new URL(url)
       } catch {
-        return { success: false, error: '无效的链接' }
+        return { success: false, error: t('main.misc.badUrl') }
       }
       if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.includes(parsed.hostname)) {
-        return { success: false, error: '不允许打开该链接' }
+        return { success: false, error: t('main.misc.linkNotAllowed') }
       }
       await shell.openExternal(parsed.toString())
       return { success: true }
@@ -233,7 +265,7 @@ export function registerUpdateHandlers() {
     'app:openSystemSettings',
     async () => {
       if (process.platform !== 'darwin') {
-        return { success: false, error: '请手动打开系统设置里的隐私与安全选项' }
+        return { success: false, error: t('main.misc.openPrivacyManual') }
       }
       await shell.openExternal('x-apple.systempreferences:com.apple.preference.security')
       return { success: true }
@@ -253,7 +285,7 @@ export function registerUpdateHandlers() {
       // 这一条留着教用户自己去日志文件夹拖 .log：导出诊断包只能带上它生成的那一个文件，
       // 而有的现场（比如「昨天还好好的」）要看的正是轮转出去的那几份旧档
       const mailError = await openFeedbackMail(
-        '日志：设置 → 关于与更新 → 打开日志文件夹，请把其中的 .log 文件作为附件一并发来'
+        t('main.misc.mailLogTail')
       )
       if (mailError) return { success: false, email: CONTACT_EMAIL, error: mailError }
       return { success: true, email: CONTACT_EMAIL }
@@ -276,7 +308,7 @@ export function registerUpdateHandlers() {
       const text = await buildDiagnosticsText()
       const result = await dialog.showSaveDialog({
         defaultPath: diagnosticsFileName(new Date()),
-        filters: [{ name: '诊断包（纯文本）', extensions: ['txt'] }],
+        filters: [{ name: t('main.misc.diagFilter'), extensions: ['txt'] }],
       })
       if (result.canceled || !result.filePath) {
         logger.userAction('Diagnostics export cancelled')
@@ -287,7 +319,7 @@ export function registerUpdateHandlers() {
         return {
           success: false,
           canceled: false,
-          error: '诊断包不能存进转写临时目录那一层——那里过一天会被自动清掉，请改选桌面或文档',
+          error: t('main.misc.diagInSweepDir'),
           email: CONTACT_EMAIL,
           mailError: null,
         }
@@ -299,7 +331,7 @@ export function registerUpdateHandlers() {
       logger.userAction('Diagnostics package exported', { name: savedName, sizeBytes: saved.size })
       // 正文只报文件名，不报路径：绝对正是这个功能自己不许写出去的东西，邮件正文不该开口子
       const mailError = await openFeedbackMail(
-        `诊断包：已导出 ${savedName}（就在你刚才选的位置），请把它作为附件发回来`
+        t('main.misc.mailDiagTail', { name: savedName })
       )
       return {
         success: true,

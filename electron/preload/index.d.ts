@@ -86,6 +86,11 @@ export interface VoiceSegment {
   startTime: number
   endTime: number
   text: string
+  /**
+   * 段级音色：空/不传＝用这一次任务那一个（`VoiceCallOptions.voice`，再往下才是设置里那一个）。
+   * 主进程在合成前逐段判形状，判不过只废这一段（见 ttsService.synthesizeSegments）。
+   */
+  voice?: string
 }
 
 /** 单次调用的可覆盖参数：配音页选音色/倍速时用，只作用于这一次任务，不写回 settings.json */
@@ -864,6 +869,8 @@ export interface ElectronAPI {
     latestVersion: string
     hasUpdate: boolean
     downloadUrl: string
+    /** 官网那页的版本号是发版时手工同步的，可能落后一版；GitHub 发布页作为第二入口留着 */
+    releaseUrl: string
     error: string | null
   }>
   /** 本机当前生效的链接解析组件；见 YtDlpLocalSnapshot（version 为 null 是探不出来，不是「没装」） */
