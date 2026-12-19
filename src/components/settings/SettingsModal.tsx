@@ -175,7 +175,8 @@ const DEFAULT_VALUES: SettingsValues = {
  * 它比屏幕上摊开的那几格多几项：`ttsLocalVoice` 在 1.1.0 之后没有对应的格子（音色是「这一批听哪一个」，
  * 入口只剩配音页），但换本地模型时仍要把它归回第一个——磁盘上那份默认编号得跟着档位走，配音页起手读的就是它。
  * `asrEngineAuth` 也没有格子（#353：这一项不值得让用户做一次决定）。`agentApi` 从 #385 起有格子，
- * 但只在带 `vv` 客户端的平台出现（mac 与 Windows），所以在 Linux 上它退回「没有格子那一项」。
+ * 但只在带 `vv` 客户端的平台出现（`hasAgentEntry` 判 darwin 与 win32；Linux 仍在打包目标里，
+ * 只是 electron-builder.cjs 那两个 extraResources 分支不给它，所以它在 Linux 上退回「没有格子那一项」）。
  * 没有格子的键**照样都得留在这份名单里**：保存发的是整份 `values`，没回填的键会带着 `DEFAULT_VALUES`
  * 那个值一起发出去，于是每一次界面保存都会把磁盘上排查时手改进去的那个 `off` 抹掉——那是「配了但没生效」的
  * 反面，改了却不留。`agentApi` 被这样抹掉的代价更大一点：没有那一格的平台上，磁盘手改的 `on` 会被一次无关的保存

@@ -207,6 +207,12 @@ basic_one/
 │   ├── data/subtitle-presets/         #   三档 L2 阈值（#356）：vv-default / broadcast-cn / netflix-cjk。
 │   │                                  #     阈值住数据文件而不住代码常量——红了调档位不调代码；构建时这三份
 │   │                                  #     JSON 被 Vite 内联进 dist-electron/cli/vv.mjs，asar 里没有散装文件要找
+│   ├── i18n/                          #   界面文案那两层（#256）：`core.ts` 只有字典与语言状态（主进程与 CLI 引它，
+│   │                                  #     因为 `tsconfig.electron.json` 的 `lib` 只有 ES2023，沾 DOM 直接编不过），
+│   │                                  #     `index.ts` 是渲染层加的那圈副作用（订阅重画 / localStorage 镜像 / `<html lang>`）。
+│   │                                  #     `zh.ts` 是唯一事实来源、`en.ts` 只允许出现这里的键；表按区域分在 `tables/` 11 片，
+│   │                                  #     中英各 1602 条（骨架 53 + 分片 1549），`tests/i18n.test.ts` 钉「英文层不自造键」
+│   │                                  #     与「core 不沾 DOM」这两条
 │   └── utils/                         #   asrLanguage（12 语种 + 本地校对适用性）、segmentDiff、textAlignment、
 │                                      #     correctedTextAlignment、referenceComparator、exportTranscript、
 │                                      #     timelineEdit（#361 整轴平移与单段起止的全部规矩：只认十进制秒、
@@ -394,6 +400,27 @@ basic_one/
 
 **这一趟捞到一个真 bug，顺手修了。** 入口判定原先只比字面路径：`resolve(process.argv[1]) === fileURLToPath(import.meta.url)`。而 ESM 那一份 `import.meta.url` 是 Node realpath 过的——从软链底下起这枚产物（macOS 上 `/tmp` 就是 `/private/tmp` 的软链，测试与脚本最爱走这一条）两边就对不上，于是进程**一个字不输出、还退 0**。这个失败形状比报错坏得多：agent 读到的是「成功且空」。现在比不过字面再用 realpath 兜一层（`electron/cli/vv.ts` 的 `entryMatches`），判式在 `tests/vvCli.test.ts`「软链路径也算入口」那三条里。
 
+
+### 界面语言（1.3.0 #256）
+
+**底账 + 可缺层的覆盖。** `src/i18n/zh.ts` 是唯一事实来源，`en.ts` 只允许出现底账里已有的键，缺一条就退回读中文。
+所以中英混排里那半中文永远是「英文还没写」，不是「中文写丢了」。条数中英各 **1602**（骨架 53 + `tables/` 11 片 1549），
+`tests/i18n.test.ts` 里「英文层不许自造底账里没有的键」那条就是钉这个的。
+
+**为什么切成 core / index 两层。** 主进程回传给界面的整句中文要在**它生成的那一站**就查字典，而不是把键名跨过 IPC
+递到渲染层再翻——那样每条 toast 都得改造成「键 + 参数」两段式，而这类句子有几百条是带着别人拼进来的片段的。
+所以 `core.ts` 只有字典与模块级状态（也正好满足 `lib: ["ES2023"]`），渲染层的 `index.ts` 在外面包订阅重画、
+磁盘镜像与 `<html lang>`。
+
+**什么时候生效、真相在哪。** 磁盘 `settings.json` 的 `uiLanguage` 是真相（`settingsService` 读它并 `setActiveLocale`）；
+渲染层 `localStorage.vv_ui_language` 只是冷启动那一次的镜像——首帧之前必须知道用哪种语言，而 `settings:get`
+是异步 IPC，不等它就是一份中文闪一下再跳英文。设置页的口径同主题模式：**点保存才生效**，`handleSave` 写盘成功后
+才 `useLocaleStore.setLocale`（`syncLocaleFromSettings` 只服务冷启动那一次回读，认不出的值不改语言）。
+
+**不进这份账的东西**（`zh.ts` 头部同口径）：转写／校对／配音的**输出内容**、送服务商的 ASR 语种代码、词典与用户
+文件里的数据、`logger` 的日志句（跟着界面语言变会让历史 grep 失效），以及 `vv` 命令行的 stdout。最后一条是刻意的：
+`electron/cli/vv.ts` 对 `setActiveLocale` / `uiLanguage` 的引用数是 **0**——那一头的输出是给脚本和 agent 解析的接口，
+换语言不会让它更好读，只会让「读 `message` 字段」这件事变成看语言而定。
 
 ### 一键导出诊断包（1.1.5 #358）
 
@@ -882,6 +909,10 @@ cd python-asr && source venv/bin/activate && ASR_BOOT_ID=$(uuidgen) python main.
 pnpm test          # 跑一遍，CI 用的就是这条
 pnpm test:watch    # 边改边跑
 ```
+
+改完认的闸门只有两条：`npx tsc -b --force`（五份 tsconfig 全过才算）与 `pnpm test`。`pnpm lint` **不是**闸门——
+2026-12-19 实测 `eslint .` 回 5415 problems（5394 errors，其中 5262 条 `--fix` 能修），全是既有的排版/风格项，
+`format`（prettier）也没有进任何提交前钩子。所以动 lint 的口径只能是**按 ruleId 计数前后对比**，不能是「lint 绿」。
 
 跑的是 vitest（`vitest.config.ts` 单独一份，不复用 `vite.config.ts`：那份挂着 `vite-plugin-electron`，它的 `onstart` 会在每次跑测试时把应用拉起来）。`electron` 模块由 `tests/setup.ts` 逐个成员给出显式替身——不是 Proxy 兜万能，漏了哪个成员就响亮地失败，免得把真缺陷测成通过。
 

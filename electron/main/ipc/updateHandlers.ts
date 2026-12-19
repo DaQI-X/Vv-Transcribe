@@ -148,6 +148,7 @@ async function openFeedbackMail(bodyTail: string): Promise<string | null> {
   }
 }
 
+/** 版本号约定只有三段（tag 形如 v1.3.0），所以比到 i=2 就够；真出现第四段会被整体忽略，不是「按 0 比」 */
 function parseVersion(raw: string): number[] {
   return raw
     .replace(/^v/, '')
@@ -173,6 +174,8 @@ export function registerUpdateHandlers() {
     async (): Promise<UpdateInfo> => {
       const currentVersion = app.getVersion()
       const controller = new AbortController()
+      // 10 秒：这一问是「点了检查更新，界面上那颗转圈」，不是后台任务，所以给人等的上限要短。
+      // 到点 abort 走下面 guard 的失败分支——hasUpdate=false 加一句原因，绝不长成「已是最新版」。
       const timer = setTimeout(() => controller.abort(), 10000)
       try {
         const response = await fetch(RELEASE_API, {

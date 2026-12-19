@@ -10,7 +10,8 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     // 同 tsconfig.app.json：字幕校验器（src/utils/subtitleSpec）要 import preset 那几份 JSON，
-    // 而 CLI 与主进程都通过别名把它拉进本程序。少这条就是「vite 能打包、tsc 说找不到模块」。
+    // 而主进程与 CLI 用相对路径把它拉进本程序（`electron/cli/vv.ts` 里那句 `../../src/utils/subtitleSpec`）。
+    // 少这条就是「vite 能打包、tsc 说找不到模块」。
     "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
@@ -22,6 +23,11 @@
     "noFallthroughCasesInSwitch": true,
     "ignoreDeprecations": "6.0",
 
+    // 这几条 paths 是给「本程序连带编进来的 src 文件」用的（src/utils/exportTranscript 里就写 `@/types/...`），
+    // 不是给 electron/ 自己的 import 用的：vite.config.ts 里 electron 那三个子构建各带一份 vite 配置，
+    // 插件合并时 configFile=false，根上的 resolve.alias 到不了它们——所以 `@/` 在 electron/ 里 tsc 能过、打包才炸。
+    // electron/ 一律写相对路径（connectionTestService.ts 顶部那条注释就是这个原因）。
+    // 其中 `@electron/*` 全仓 0 处使用，只是历史声明，别拿它当约定。
     "baseUrl": ".",
     "paths": {
       "@electron/*": ["electron/*"],

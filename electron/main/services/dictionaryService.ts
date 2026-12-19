@@ -393,6 +393,10 @@ export async function downloadUpdate(): Promise<{ success: boolean; error?: stri
       pending.push({ filename, content })
     }
 
+    // 这两处 writeFile 是 userDataStore 原子写那一层的已知例外，理由是失败代价不同：
+    // 这里落的是可重下的下载件，写坏一半 → initializeFromUpdate 认不出来 → 退回随包的内置词库，
+    // 校对只是变旧、不是变空，下一次点「更新词库」就盖回去。settings.json / profile 那种一次写坏
+    // 就再也读不回来的用户件才需要 tmp+rename。
     for (const { filename, content } of pending) {
       await writeFile(join(updatePath, filename), content)
     }
