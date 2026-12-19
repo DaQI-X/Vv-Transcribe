@@ -155,6 +155,17 @@ describe('clipFingerprint：作废判据一维都不能少', () => {
     )
   })
 
+  it('段级音色：同一句文本在两个音色下是两个键，绝不互相命中', () => {
+    // 一句「好的」在旁白与角色 A 名下是两条音频。键里若不含音色，多角色那一版拼出来就是串音色，
+    // 而且听的人不知道哪几段串了——这比整条重烧难查得多，所以单独钉一条，不只靠上面那组逐维换。
+    expect(clipFingerprint({ ...cloud, voice: 'a' }, '好的')).not.toBe(
+      clipFingerprint({ ...cloud, voice: 'b' }, '好的')
+    )
+    expect(clipFingerprint({ ...cloud, voice: 'a' }, '好的')).toBe(
+      clipFingerprint({ ...cloud, voice: 'a' }, '好的')
+    )
+  })
+
   it('接口地址只差大小写与首尾空白，算同一个头', () => {
     expect(clipFingerprint({ ...cloud, apiBase: '  HTTPS://API.minimaxi.com  ' }, text)).toBe(CLOUD_KEY)
   })

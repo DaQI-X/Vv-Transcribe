@@ -5,6 +5,8 @@
  * 2026-10-29 本机试听就踩实过一次（空串引擎落回 VITS 而界面写着 Kokoro），
  * 下面那条 case 就是当时的回归锚。
  */
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { toSegments, withOverrides } from '../electron/main/ipc/ttsHandlers'
 import type { TTSConfig } from '../electron/main/services/ttsService'
@@ -149,5 +151,59 @@ describe('toSegments', () => {
   it('界面多带的字段不会跟着进主进程', () => {
     const got = toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', speaker: '旁白' }])
     expect(Object.keys(got[0]).sort()).toEqual(['endTime', 'id', 'startTime', 'text'])
+  })
+})
+
+describe('toSegments 的段级音色', () => {
+  it('给了才写这个键；空串与纯空白都不写（免得「指定了一个空音色」变成第二种状态）', () => {
+    expect(toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', voice: ' vivian ' }])[0]).toEqual({
+      id: 'a',
+      startTime: 0,
+      endTime: 1,
+      text: 'x',
+      voice: 'vivian',
+    })
+    for (const blank of ['', '   ', undefined]) {
+      const got = toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', voice: blank }])[0]
+      expect(Object.keys(got).sort()).toEqual(['endTime', 'id', 'startTime', 'text'])
+    }
+  })
+
+  it('非字符串的音色丢掉，超长的截到 120：它是自由文本，会进日志与缓存键，不能没有上限', () => {
+    expect(toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', voice: 7 }])[0]).not.toHaveProperty('voice')
+    expect(toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', voice: {} }])[0]).not.toHaveProperty('voice')
+    expect(toSegments([{ id: 'a', startTime: 0, endTime: 1, text: 'x', voice: 'z'.repeat(400) }])[0].voice).toHaveLength(
+      120
+    )
+  })
+})
+
+/**
+ * 段级音色要过四处手抄的形状（渲染层类型、preload 声明、IPC 收口、合成取值）。
+ * 少抄哪一处 `tsc` 都不响：漏在收口那一层，用户点了名而主进程根本收不到；
+ * 漏在合成那一层，全部段照旧用全局音色念——**症状是听不出来**的，只有真去对比两段才发现。
+ */
+describe('段级音色这一维四处都在', () => {
+  const files: [string, RegExp][] = [
+    ['src/types/voice.ts', /VoiceSegment[\s\S]{0,700}?voice\?: string/],
+    ['electron/preload/index.d.ts', /VoiceSegment[\s\S]{0,500}?voice\?: string/],
+    ['electron/main/services/ttsService.ts', /TTSSegmentInput[\s\S]{0,500}?voice\?: string/],
+    ['electron/main/ipc/ttsHandlers.ts', /const voice = typeof raw\.voice === 'string'/],
+    ['electron/main/services/ttsService.ts', /const segConfig = override && override !== config\.voice/],
+  ]
+  for (const [file, shape] of files) {
+    it(`${file} 认这一维`, async () => {
+      const src = await readFile(join(process.cwd(), file), 'utf-8')
+      // 注释掉的样例不算数：剥掉注释再比（与 tests/asrStageSurface.test.ts 同一口径）
+      expect(src.replace(/^\s*(\/\/|\/\*|\*)\s.*$/gm, '')).toMatch(shape)
+    })
+  }
+
+  it('界面把点名值交给 buildQueue，而不是塞进字幕模型', async () => {
+    const store = await readFile(join(process.cwd(), 'src/stores/useVoiceStudioStore.ts'), 'utf-8')
+    expect(store).toMatch(/voiceOverrides\[segment\.id\] \? \{ voice: voiceOverrides\[segment\.id\] \}/)
+    // 字幕模型不许被配音染上：那份形状导出 SRT、过字幕档位校验，多一列就是多处要跟着认
+    const transcription = await readFile(join(process.cwd(), 'src/types/transcription.ts'), 'utf-8')
+    expect(transcription).not.toMatch(/voice/)
   })
 })

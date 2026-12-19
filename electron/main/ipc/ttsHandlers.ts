@@ -49,6 +49,8 @@ import { logger } from '../services/logger'
 import { addHistoryRecord } from '../services/historyService'
 import { engineBinaryInManifest } from '../services/componentService'
 import { failOkError, failSuccessError, ipcHandle } from './guard'
+// 相对路径：electron 的构建入口没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（见 guard.ts 同款注释）
+import { t } from '../../../src/i18n/core'
 
 export interface TTSPreviewResult {
   clip: { filePath: string; bytes: number; duration: number } | null
@@ -195,7 +197,7 @@ function profileIdOf(raw: unknown): string | undefined {
 function sourceNameOf(raw: unknown): string {
   const value = (raw ?? {}) as { sourceName?: unknown }
   // 渲染层来的值当外部输入收口：截个长度就行，它只上界面，不进路径（留住的产物按原件名落盘）
-  return trimArg(value.sourceName).slice(0, 120) || '未命名'
+  return trimArg(value.sourceName).slice(0, 120) || t('main.tts.untitled')
 }
 
 /**
@@ -223,7 +225,13 @@ export function withOverrides(base: TTSConfig, raw: unknown): TTSConfig {
   }
 }
 
-/** 时间轴字段只能由渲染层给（主进程没有第二份时间轴），这里只做「是不是个数」的最低限度收口 */
+/**
+ * 时间轴字段只能由渲染层给（主进程没有第二份时间轴），这里只做「是不是个数」的最低限度收口。
+ *
+ * `voice` 是段级音色（空/不给＝跟随这一趟的全局取值）。它和 text 一样是渲染层报上来的自由文本，
+ * 所以只收字符串并截长度，**不在这判它是不是一个真音色**：判它要按档分叉（本地是 sid、各家云端的
+ * id 形状不同），那套判式住在 ttsService，且必须在**没花钱之前**判——这里放过，合成那一层会点名拒绝那一段。
+ */
 export function toSegments(input: unknown): TTSSegmentInput[] {
   if (!Array.isArray(input)) return []
   return input
@@ -231,11 +239,13 @@ export function toSegments(input: unknown): TTSSegmentInput[] {
       const raw = item as Record<string, unknown>
       const startTime = Number(raw.startTime)
       const endTime = Number(raw.endTime)
+      const voice = typeof raw.voice === 'string' ? raw.voice.trim().slice(0, 120) : ''
       return {
         id: String(raw.id ?? ''),
         startTime: Number.isFinite(startTime) ? startTime : 0,
         endTime: Number.isFinite(endTime) ? endTime : 0,
         text: String(raw.text ?? ''),
+        ...(voice ? { voice } : {}),
       }
     })
     .filter((segment) => segment.id !== '')
@@ -278,7 +288,7 @@ export function registerTTSHandlers() {
     'tts:synthesize',
     async (event, segments: unknown, opts?: unknown): Promise<TTSSynthesizeResult> => {
       const queue = toSegments(segments)
-      if (queue.length === 0) return emptySynthesizeResult('没有可以配音的段落')
+      if (queue.length === 0) return emptySynthesizeResult(t('main.tts.noSegments'))
 
       const win = BrowserWindow.fromWebContents(event.sender)
       const sendProgress = (progress: TTSProgress) => {
@@ -306,7 +316,7 @@ export function registerTTSHandlers() {
       if (result.clips.length === 0) {
         await releaseBatchById(jobId)
         return {
-          ...emptySynthesizeResult(result.abortedReason || '一段都没合成成功，没有可以拼接的音频'),
+          ...emptySynthesizeResult(result.abortedReason || t('main.tts.nothingToAssemble')),
           failures: result.failures,
           skipped: result.skipped,
           canceled: result.canceled,
@@ -335,6 +345,8 @@ export function registerTTSHandlers() {
             // 给本地档列的是 VITS / Kokoro），云端档才是服务商的模型 id。参数按档分叉，名字也得跟着。
             model: config.engine === 'local' ? config.localEngine : config.model,
             voice: config.voice,
+            // 段级音色点过几次名：只写 config.voice 那一格会把「这一批换了三个音色」答成一个
+            voiceVariants: result.voiceVariants ?? 0,
             speed: config.speed ?? 1,
             clips: result.clips.length,
             // 这一批里几段是复用旧音频（#362）。记它是为了「事后还能答这一趟花没花钱」——
@@ -362,7 +374,7 @@ export function registerTTSHandlers() {
           error: null,
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : '配音轨拼接失败'
+        const message = err instanceof Error ? err.message : t('main.tts.assembleFail')
         logger.error('TTS', 'assemble failed', { message })
         await releaseBatchById(jobId)
         return {
@@ -403,11 +415,11 @@ export function registerTTSHandlers() {
     'tts:saveTrack',
     async (_event, jobId: string) => {
       const track = getVoiceTrack(String(jobId ?? ''))
-      if (!track) return { success: false, canceled: false, error: '配音轨已经不在了，请重新合成' }
+      if (!track) return { success: false, canceled: false, error: t('main.tts.trackGone') }
 
       const result = await dialog.showSaveDialog({
         defaultPath: 'voice-track.mp3',
-        filters: [{ name: 'MP3 音频', extensions: ['mp3'] }],
+        filters: [{ name: t('main.tts.mp3Filter'), extensions: ['mp3'] }],
       })
       if (result.canceled || !result.filePath) {
         logger.userAction('TTS save cancelled')
@@ -532,7 +544,7 @@ export function registerTTSHandlers() {
         properties: ['openFile'],
         filters: [
           {
-            name: `${TTS_VENDOR_NAMES[config.vendor]} 复刻音频`,
+            name: t('main.tts.cloneAudioFilter', { vendor: TTS_VENDOR_NAMES[config.vendor] }),
             extensions: [...spec.formats],
           },
         ],
@@ -563,8 +575,8 @@ export function registerTTSHandlers() {
       const input = (args ?? {}) as Record<string, unknown>
       const filePath = trimArg(input.filePath)
       const name = trimArg(input.name)
-      if (!filePath) return { ok: false, voiceId: '', error: '先选一段要拿去复刻的音频' }
-      if (!name) return { ok: false, voiceId: '', error: '先把要建的那把音色名填上' }
+      if (!filePath) return { ok: false, voiceId: '', error: t('main.tts.clonePickAudio') }
+      if (!name) return { ok: false, voiceId: '', error: t('main.tts.cloneNameNeeded') }
       const config = await getTTSConfig(trimArg(input.profileId) || undefined)
       const result = await cloneVoice(
         { ...config, apiBase: cloneApiBase(config, trimArg(input.endpointOverride)) },
@@ -608,7 +620,7 @@ export function registerTTSHandlers() {
     async (): Promise<{ ok: boolean; error: string | null }> => {
       const config = await getTTSConfig()
       if (config.engine !== 'local') {
-        return { ok: false, error: '当前配音引擎是「云端接口」，本地配音引擎没在使用中，无需启动' }
+        return { ok: false, error: t('main.tts.restartCloudOnly') }
       }
       const result = await restartLocalTtsEngine(config.localEngine)
       logger.info('TTS', 'local engine restart requested', {
@@ -631,7 +643,7 @@ export function registerTTSHandlers() {
     'tts:localStop',
     async (): Promise<{ ok: boolean; stopped: boolean; error: string | null }> => {
       if (hasActiveTTSSynthesis()) {
-        return { ok: false, stopped: false, error: '有一批配音正在逐段合成，等它跑完（或先取消这一批）再停引擎' }
+        return { ok: false, stopped: false, error: t('main.tts.stopWhileBusy') }
       }
       if (!isLocalTtsEngineRunning()) return { ok: true, stopped: false, error: null }
       await stopLocalTtsEngine()

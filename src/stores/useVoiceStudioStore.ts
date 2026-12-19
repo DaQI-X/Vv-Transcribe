@@ -20,6 +20,7 @@ import { splitPlainText } from '@/utils/splitPlainText'
 import { LOCAL_TTS_DEFAULT_ENGINE, LOCAL_TTS_ENGINE_OPTIONS } from '@/utils/localTtsEngines'
 import { ttsCloneSpec, ttsVendorClonesVoices } from '@/utils/profileSpec'
 import { frontendLogger } from '@/utils/logger'
+import { t } from '@/i18n'
 import type { VoiceProgress, VoiceSegment, VoiceSynthesizeResult } from '@/types/voice'
 import { useProfileStore } from './useProfileStore'
 import { useTranscriptionStore } from './useTranscriptionStore'
@@ -126,6 +127,16 @@ interface VoiceStudioState {
   phase: VoicePhase
   /** 这一批实际提交出去的段，进行中按段号回显文本用；用户中途改输入不影响它 */
   queue: VoiceSegment[]
+  /**
+   * 段级音色（字幕来源才有）：段落 id → 那一格要用的音色。没登记的段＝跟随上面「音色」那一格。
+   *
+   * 为什么放这儿而不是挂在字幕段上：音色是**配音**这件事的属性，把它塞进字幕模型，
+   * 导出 SRT／字幕档位校验／增量重配那些读同一份段的地方就都得跟着认它一遍，
+   * 而它对一个字幕文件来说是无意义的列。
+   *
+   * 也不落盘：它指的是一次任务的取值，跟「音色」那一格同一档（`VoiceCallOptions` 那句注释说的就是这件事）。
+   */
+  voiceOverrides: Record<string, string>
   jobId: string | null
   progress: VoiceProgress | null
   live: LiveCount
@@ -141,6 +152,8 @@ interface VoiceStudioState {
   setVoice: (voice: string) => void
   setEngine: (engine: string) => void
   setSpeed: (speed: number) => void
+  /** 给某一段指定音色；空串＝取消这一段的指定，回到跟随「音色」那一格 */
+  setVoiceOverride: (segmentId: string, voice: string) => void
   loadConfig: () => Promise<void>
   refreshVendorVoices: () => Promise<void>
   setCloneName: (name: string) => void
@@ -203,6 +216,7 @@ function callOptions(state: { voice: string; speed: number; engine: string }) {
  * 「按字幕时间轴配音」用的就是它那一串段落，两条链路说的是同一份素材。
  */
 function draftName(source: VoiceSource): string {
+  // 「手输文本」「转写素材」故意不进字典：这个名字随产物写进历史记录，跟着界面语言变会把旧账说成新话
   if (source !== 'subtitle') return '手输文本'
   return useTranscriptionStore.getState().fileName ?? '转写素材'
 }
@@ -266,6 +280,7 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
 
   phase: 'idle',
   queue: [],
+  voiceOverrides: {},
   jobId: null,
   progress: null,
   live: emptyLive,
@@ -286,10 +301,20 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     if (tab === 'voice') void get().loadConfig()
   },
 
-  setSource: (source) => set({ source }),
+  // 换来源时清掉段级音色：文稿那一份的段 id 是 `text-1` 这种序号，字幕那一份是段落 uuid，
+  // 两套 id 混在一张表里不会撞车，但会把「上一份稿子的指定」悄悄带到下一份上——
+  // 用户看到的是新列表里凭空标着音色，而那个值来自另一批。
+  setSource: (source) => set({ source, voiceOverrides: {} }),
   setText: (text) => set({ text }),
   setVoice: (voice) => set({ voice }),
   setSpeed: (speed) => set({ speed }),
+
+  setVoiceOverride: (segmentId, voice) => {
+    const next = { ...get().voiceOverrides }
+    if (voice.trim()) next[segmentId] = voice.trim()
+    else delete next[segmentId]
+    set({ voiceOverrides: next })
+  },
 
   /**
    * 换本地模型（引擎）时把音色清空并重新问一次状态：
@@ -328,7 +353,7 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
       // 设置里明明选了本地配音，这里却显示走云端接口。不说这一句，用户会去云端的地址框里
       // 找一个根本不存在的问题
       if (settings === null) {
-        toast.info('配音设置读不出来，本页先按云端档显示；去设置里重新保存一次可恢复', 10000)
+        toast.info(t('voice.toast.settingsReadFailed'), 10000)
       }
     } catch {
       set({ mode, configModel: '', configVoice: '', configProvider: '', configEngine: requested })
@@ -439,13 +464,15 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     // 两句都点名界面上的那个控件或那一格，因为「先起个名」这种说法在#349 之后已经不属于界面：
     // 名字选完录音就自动填好了，格子空着只可能是用户自己清掉的
     if (!cloneFile) {
-      const reason = '先点「选一段录音」挑一个文件——这一步只在本地挑，还没发出去'
+      const reason = t('voice.clone.pickFileFirst')
       set({ cloneError: reason, cloneResult: '' })
       toast.error(reason, 6000)
       return false
     }
     if (!cloneName.trim()) {
-      const reason = `先把「${ttsCloneSpec(configProvider)?.nameLabel ?? '新音色 ID'}」那一格填上`
+      const reason = t('voice.clone.fillNameField', {
+        label: ttsCloneSpec(configProvider)?.nameLabel ?? t('voice.clone.nameFieldFallback'),
+      })
       set({ cloneError: reason, cloneResult: '' })
       toast.error(reason, 6000)
       return false
@@ -457,8 +484,8 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
       endpointOverride: cloneEndpoint.trim(),
     })
     if (!result?.ok || !result.voiceId) {
-      set({ cloning: false, cloneError: result?.error ?? '复刻没成功，主进程没给原因' })
-      toast.error(result?.error ?? '复刻没成功，主进程没给原因', 10000)
+      set({ cloning: false, cloneError: result?.error ?? t('voice.clone.noReason') })
+      toast.error(result?.error ?? t('voice.clone.noReason'), 10000)
       return false
     }
     // 草稿清空、但把回执留在 cloneResult 里给弹窗摆：这一趟的输入已经不欠什么了，
@@ -471,7 +498,7 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
       cloneResult: result.voiceId,
       voice: result.voiceId,
     })
-    toast.success(`复刻好了，「音色」那一格已经填上 ${result.voiceId}`, 8000)
+    toast.success(t('voice.clone.doneToast', { id: result.voiceId }), 8000)
     await get().refreshVendorVoices()
     return true
   },
@@ -514,7 +541,7 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
   },
 
   buildQueue: () => {
-    const { source, text } = get()
+    const { source, text, voiceOverrides } = get()
     if (source === 'subtitle') {
       return useTranscriptionStore
         .getState()
@@ -524,6 +551,9 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
           startTime: segment.startTime,
           endTime: segment.endTime,
           text: segment.text.trim(),
+          // 没指定过的段不带这个键：主进程把「没有」和「空串」都当「跟随全局」，
+          // 但日志与历史里少一串空值，读起来才是真话
+          ...(voiceOverrides[segment.id] ? { voice: voiceOverrides[segment.id] } : {}),
         }))
     }
     // 纯文本没有时间轴：起止都给 0，主进程的排布就成了「首尾相接」，一段挨着一段念
@@ -540,7 +570,7 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     if (!api) return
     const queue = get().buildQueue()
     if (queue.length === 0) {
-      toast.info('先给它一点文本')
+      toast.info(t('voice.preview.noText'))
       return
     }
     // 试听与「开始配音」撞同一道门：#265 之前这里只看模型，引擎二进制没下载时点试听
@@ -563,12 +593,12 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
         set({ preview: { filePath: res.clip.filePath, duration: res.clip.duration } })
         toast.success(
           res.clip.duration > 0
-            ? `试听已生成，${res.clip.duration.toFixed(1)} 秒`
-            : '试听已生成（这条没读到时长，不影响播放）',
+            ? t('voice.preview.done', { seconds: res.clip.duration.toFixed(1) })
+            : t('voice.preview.doneNoDuration'),
         )
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '试听失败')
+      toast.error(err instanceof Error ? err.message : t('voice.preview.failed'))
     } finally {
       set({ previewing: false })
       // 本地档：试听跑过之后模型一定已经进内存了，这时再问一次才拿得到全部音色编号
@@ -581,7 +611,9 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     if (!api) return
     const queue = get().buildQueue()
     if (queue.length === 0) {
-      toast.info(get().source === 'subtitle' ? '没有非空段落，没什么可以配音' : '先输入要配音的文本')
+      toast.info(
+        get().source === 'subtitle' ? t('voice.start.noSegments') : t('voice.start.noText')
+      )
       return
     }
     const blocked = await checkVoiceReady(callOptions(get()))
@@ -612,18 +644,20 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
       set({ result: res, phase: 'done', jobId: res.jobId, progress: null })
       // 复用了几段必须说在这一句里（#362）：「完成 300 段」听起来像烧了 300 段的钱，
       // 而真实情况可能是 297 段一分没花——这一版功能的意义就在这句反馈上，不说等于没做
-      const costLine = res.reused > 0 ? `复用 ${res.reused} 段、新合成 ${res.clipCount - res.reused} 段` : ''
+      const costLine = res.reused > 0 ? t('voice.toast.costLine', { reused: res.reused, fresh: res.clipCount - res.reused }) : ''
       if (res.error) toast.error(res.error)
       else if (res.abortedReason) toast.error(res.abortedReason)
       else if (res.canceled)
         toast.info(
-          `已取消，已完成的 ${res.clipCount} 段拼成了一条轨${costLine ? `（${costLine}）` : ''}`
+          costLine
+            ? t('voice.toast.canceledCost', { count: res.clipCount, cost: costLine })
+            : t('voice.toast.canceled', { count: res.clipCount })
         )
-      else if (costLine) toast.success(`字幕配音完成，${res.clipCount} 段：${costLine}`, 8000)
-      else toast.success(`字幕配音完成，${res.clipCount} 段`)
+      else if (costLine) toast.success(t('voice.toast.doneCost', { count: res.clipCount, cost: costLine }), 8000)
+      else toast.success(t('voice.toast.done', { count: res.clipCount }))
     } catch (err) {
       set({ phase: 'idle', queue: [] })
-      toast.error(err instanceof Error ? err.message : '字幕配音没能跑完')
+      toast.error(err instanceof Error ? err.message : t('voice.start.failed'))
     } finally {
       if (get().mode === 'local') void refreshLocalVoiceState(get().engine || get().configEngine)
     }
@@ -642,19 +676,15 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     if (res.error) {
       // 取消这一步自己出错了，不能塞进下面那三条分支：
       // 分支是按 reason 走的，收口后的失败值只能给一个占位的 'gone'，说出来就是「这批任务已经不在了」那句谎
-      toast.error(`取消没落进去：${res.error}`)
+      toast.error(t('voice.cancel.failed', { reason: res.error }))
     } else if (res.reason === 'stopped') {
       set({ cancelRequested: true })
-      toast.info('已请求取消，正在收尾')
+      toast.info(t('voice.cancel.requested'))
     } else if (res.reason === 'late') {
       // 这一步不再置 cancelRequested：置了界面就写「正在取消…」，而拼接照旧跑完，等于跟着一起骗人
-      toast.info(
-        '逐段那一步已经跑完了，现在是本地 ffmpeg 在拼这一条轨——不再调接口、不再花钱，也停不下来。' +
-          '等它跑完，轨照常给你（已经合成好的段扔掉就白费了）',
-        9000
-      )
+      toast.info(t('voice.cancel.late'), 9000)
     } else {
-      toast.error('这批任务已经不在了')
+      toast.error(t('voice.cancel.gone'))
     }
   },
 
@@ -666,10 +696,10 @@ export const useVoiceStudioStore = create<VoiceStudioState>((set, get) => ({
     try {
       const res = await api.saveVoiceTrack(result.jobId)
       if (res.canceled) return
-      if (res.success) toast.success(`已保存 ${res.name}`)
-      else toast.error(res.error || '保存失败')
+      if (res.success) toast.success(t('voice.save.saved', { name: res.name ?? '' }))
+      else toast.error(res.error || t('voice.save.failed'))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '保存失败')
+      toast.error(err instanceof Error ? err.message : t('voice.save.failed'))
     } finally {
       set({ saving: false })
     }

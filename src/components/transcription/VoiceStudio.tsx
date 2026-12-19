@@ -19,6 +19,10 @@
  *   MiniMax 与百炼把音色当必填（1.1.1），留空会在点「开始配音」时被主进程当场拦下并点名这一家——
  *   这里不猜一个默认音色，因为猜错了用户听到的是另一把嗓子，比报错更难发现。
  *   真被模型拒绝了，接口回的原话会出现在结果卡上。
+ * - 段级音色挂在字幕那一条来源上（`SegmentVoiceEditor`）：这一栏只在**列得出候选**时出现——
+ *   本地要引擎报得出 speakers，云端要 `tts:voiceList` 读回非空。列不出还让人逐段手打，代价是
+ *   听不出来的（那一段白花钱 + 一条废音轨），所以宁可整栏收起并说明为什么没有。文稿那一条来源
+ *   没有段级：它的段是按标点切的，序号会随正文改而漂移，把音色钉在一个会挪位置的东西上对不上。
  * - 「云端还是本地」这一档不在页面上给选择：它决定花不花钱、要不要拉起本机进程，
  *   是用户保存过的长期配置，只在「设置 → 配音配置」里改。
  * - 云端那一格（#222 第④步的 ProfileSwitchSelect）做的还是「设为当前使用」，不是「这一次用哪套」：
@@ -33,7 +37,7 @@
  * 所以这条轨配完之后用户又去挪过轴的话，结果卡上会点名说「这条是按旧轴铺的」。
  */
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, AudioLines, Download, Loader2, Volume2 } from 'lucide-react'
+import { AlertTriangle, AudioLines, ChevronDown, ChevronRight, Download, Loader2, Volume2 } from 'lucide-react'
 import { useTranscriptionStore } from '@/stores/useTranscriptionStore'
 import { useSettingsModalStore } from '@/stores/useSettingsModalStore'
 import { getElectronAPI } from '@/hooks/useElectronAPI'
@@ -67,6 +71,8 @@ import {
 } from '@/utils/localTtsEngines'
 import { StudioTabs } from './StudioTabs'
 import { VoiceCloneDialog } from './VoiceCloneDialog'
+import { Trans } from '@/components/ui/Trans'
+import { sentenceGap, t, useI18n } from '@/i18n'
 
 /**
  * 「这条轨比原时间轴长多少」那一格不能直接套 formatTime：那把尺 floor 到整秒，2026-10-30
@@ -76,7 +82,7 @@ import { VoiceCloneDialog } from './VoiceCloneDialog'
  */
 function formatDrift(delta: number): string {
   const abs = Math.abs(delta)
-  return abs < 1 ? '差不到 1 秒' : `差 ${formatTime(abs)}`
+  return abs < 1 ? t('voice.drift.underOneSecond') : t('voice.drift.by', { time: formatTime(abs) })
 }
 
 /** file:// 前缀与播放器同源（依赖 webSecurity: false，见 AudioPlayer） */
@@ -86,6 +92,7 @@ function toMediaUrl(filePath: string): string {
 
 /** 合成中：转写那套 processing 卡的原样复用，只把文案换成配音 */
 function RunningCard() {
+  const { t } = useI18n()
   const progress = useVoiceStudioStore((s) => s.progress)
   const live = useVoiceStudioStore((s) => s.live)
   const queue = useVoiceStudioStore((s) => s.queue)
@@ -97,15 +104,17 @@ function RunningCard() {
   const current = progress && progress.index > 0 ? queue[progress.index - 1]?.text ?? '' : ''
 
   const stageText = (() => {
-    if (!progress) return mode === 'local' ? '正在让本机引擎念第一段…' : '正在发起第一批调用…'
-    if (progress.stage === 'assembling') return `正在把 ${progress.total} 段拼成一条音轨…`
-    if (progress.stage === 'done') return '配音轨已拼好'
-    if (progress.stage === 'failed') return `第 ${progress.index} 段失败：${progress.note || '未知原因'}`
-    if (progress.stage === 'skipped') return `第 ${progress.index} 段是空的，没合成`
+    if (!progress) return mode === 'local' ? t('voice.run.localFirst') : t('voice.run.cloudFirst')
+    if (progress.stage === 'assembling') return t('voice.run.assembling', { total: progress.total })
+    if (progress.stage === 'done') return t('voice.run.assembled')
+    if (progress.stage === 'failed')
+      return t('voice.run.segmentFailed', { index: progress.index, note: progress.note || t('voice.run.unknownReason') })
+    if (progress.stage === 'skipped') return t('voice.run.segmentSkipped', { index: progress.index })
     // 这一段没调接口（#362）：这一句是这批里最该被看见的一格——用户等的就是「这次少花了几段钱」
-    if (progress.stage === 'reused') return `第 ${progress.index} 段复用之前配好的音频，没调用接口`
-    if (progress.index === 0) return `第 1 段还在${mode === 'local' ? '本机引擎' : '接口'}那边…`
-    return `已合成 ${progress.index} / ${progress.total} 段`
+    if (progress.stage === 'reused') return t('voice.run.segmentReused', { index: progress.index })
+    if (progress.index === 0)
+      return mode === 'local' ? t('voice.run.waitingLocal') : t('voice.run.waitingApi')
+    return t('voice.run.progress', { index: progress.index, total: progress.total })
   })()
 
   // 拼接与收尾这两步在主进程没有取消位（tts:cancel 那时返回 'late'）：按钮留着就是承诺一个按下去没用的动作
@@ -116,7 +125,7 @@ function RunningCard() {
       <div className="processing-header">
         <div className="processing-badge">
           <span className="processing-badge__dot" />
-          <span className="processing-badge__text">AI 配音中</span>
+          <span className="processing-badge__text">{t('voice.run.badge')}</span>
         </div>
       </div>
 
@@ -152,13 +161,13 @@ function RunningCard() {
         <span className="processing-text__desc">
           {lateStage
             ? mode === 'local'
-              ? '拼接读的是已经落盘的片段，本机引擎这一轮已经用完了'
-              : '拼接读的是已经下载好的片段，不再调用接口'
+              ? t('voice.run.lateLocal')
+              : t('voice.run.lateCloud')
             : current
-              ? `正在念：${current.slice(0, 40)}${current.length > 40 ? '…' : ''}`
+              ? t('voice.run.reading', { text: `${current.slice(0, 40)}${current.length > 40 ? '…' : ''}` })
               : mode === 'local'
-                ? '逐段串行交给本机引擎，一段一次合成'
-                : '逐段串行调用配音接口，一段一次请求'}
+                ? t('voice.run.serialLocal')
+                : t('voice.run.serialCloud')}
         </span>
       </div>
 
@@ -170,27 +179,26 @@ function RunningCard() {
       </div>
 
       <div className="voice-studio__tally">
-        成功 {live.done} · 失败 {live.failed} · 跳过 {live.skipped}
+        {t('voice.run.tally', { done: live.done, failed: live.failed, skipped: live.skipped })}
         {/* 这一段只在真复用过时出现：一路从零开始配的用户看到这行只会多出疑问 */}
-        {live.reused > 0 && ` · 复用 ${live.reused}`}
-        {cancelRequested && '（已请求取消，正在收尾）'}
+        {live.reused > 0 && t('voice.run.tallyReused', { reused: live.reused })}
+        {cancelRequested && t('voice.run.cancelRequested')}
       </div>
 
       {!lateStage && (
         <button className="processing-cancel-btn" onClick={() => void cancel()} disabled={cancelRequested}>
-          {cancelRequested ? '正在取消…' : '取消配音'}
+          {cancelRequested ? t('voice.run.canceling') : t('voice.run.cancelBtn')}
         </button>
       )}
 
       <p className="voice-studio__note">
         {progress?.stage === 'assembling'
-          ? '逐段那一步已经跑完，现在是本地 ffmpeg 在拼这一条轨：不再调接口、不再花钱，但也停不下来——' +
-            '拦下来等于把已经合成好的段白扔。所以这一步没有取消按钮，等它跑完轨照常给你。'
+          ? t('voice.run.noteAssembling')
           : progress?.stage === 'done'
-            ? '配音轨已经拼好了，正在收尾。'
+            ? t('voice.run.noteDone')
             : mode === 'local'
-              ? '取消只拦后面的段落；正在念的那一段要等它跑完，这一段不花钱但省不下来。'
-              : '取消只拦后面的段落，正在飞的那一次请求已经发出去了，钱已经花掉。'}
+              ? t('voice.run.noteLocal')
+              : t('voice.run.noteCloud')}
       </p>
     </div>
   )
@@ -198,6 +206,7 @@ function RunningCard() {
 
 /** 完成 / 失败：一条轨 + 它的花销账目 */
 function ResultCard() {
+  const { t } = useI18n()
   const result = useVoiceStudioStore((s) => s.result)
   const source = useVoiceStudioStore((s) => s.source)
   const mode = useVoiceStudioStore((s) => s.mode)
@@ -221,48 +230,61 @@ function ResultCard() {
           <audio className="voice-result__audio" controls src={toMediaUrl(track.filePath)} />
           <ul className="voice-result__stats">
             <li>
-              配音轨 <strong>{formatTime(track.duration)}</strong> · {formatBytes(track.bytes)}
-              {track.duration === 0 && '（总时长没读到）'}
+              <Trans
+                k="voice.result.trackLine"
+                vars={{ duration: formatTime(track.duration), bytes: formatBytes(track.bytes) }}
+                bold={['duration']}
+              />
+              {track.duration === 0 && t('voice.result.noDuration')}
             </li>
             {source === 'subtitle' ? (
               <li>
-                原时间轴到 {formatTime(track.originalEnd)}，这条
-                {track.duration > track.originalEnd ? '比它长' : '不比它长'}
-                （{formatDrift(track.duration - track.originalEnd)}）
+                {track.duration > track.originalEnd
+                  ? t('voice.result.longer', {
+                      end: formatTime(track.originalEnd),
+                      drift: formatDrift(track.duration - track.originalEnd),
+                    })
+                  : t('voice.result.notLonger', {
+                      end: formatTime(track.originalEnd),
+                      drift: formatDrift(track.duration - track.originalEnd),
+                    })}
               </li>
             ) : (
-              <li>纯文本连续朗读，按顺序首尾相接，没有字幕时间轴</li>
+              <li>{t('voice.result.plainTextNote')}</li>
             )}
             {/* 挪过轴之后这条轨落点就旧了：只说「重跑一遍」不够，得把「不花钱」说在前面，
                 否则用户以为重来一次又要按段数掏钱（#362 的片段缓存就是为这一步留的） */}
             {axisMoved && source === 'subtitle' && (
               <li className="voice-result__stat--warn">
                 <AlertTriangle size={13} />
-                字幕时间轴在这条轨之后又改过：这条按 {formatTime(track.originalEnd)} 铺，现在的轴到{' '}
-                {formatTime(axisMoved)}（{formatDrift(axisMoved - track.originalEnd)}）。
-                重跑一遍就按新轴铺，只有改过字的段才会重新调用接口
+                {t('voice.result.axisMoved', {
+                  original: formatTime(track.originalEnd),
+                  now: formatTime(axisMoved),
+                  drift: formatDrift(axisMoved - track.originalEnd),
+                })}
               </li>
             )}
             {/* 这两条警告说的是「相对字幕槽位」的落点，纯文本没有时间轴，套上去就是自己编一个不存在的问题吓人 */}
             {source === 'subtitle' && track.pushedCount > 0 && (
               <li className="voice-result__stat--warn">
                 <AlertTriangle size={13} />
-                {track.pushedCount} 段配音比字幕槽位长，已顺延到后面——这条轨和画面越到后面差得越多
+                {t('voice.result.pushed', { count: track.pushedCount })}
               </li>
             )}
             {source === 'subtitle' && track.estimatedCount > 0 && (
               <li className="voice-result__stat--warn">
                 <AlertTriangle size={13} />
-                {track.estimatedCount} 段解出来是空音频（一个采样都没有），落点按字幕槽位估算
+                {t('voice.result.estimated', { count: track.estimatedCount })}
               </li>
             )}
             <li>
-              成功 {result.clipCount} 段
+              {t('voice.result.successCount', { count: result.clipCount })}
               {/* 花没花钱是这一版功能唯一的可见结果，所以它跟段数并排写在同一行，另起一行反而像句注释 */}
               {result.reused > 0 &&
-                `（复用 ${result.reused} 段没调用接口，新配 ${result.clipCount - result.reused} 段）`}
-              {result.skipped.length > 0 && ` · 空段落跳过 ${result.skipped.length} 段`}
-              {result.canceled && (mode === 'local' ? '（你取消了，后面的段没再念）' : '（你取消了，后面的段没调用）')}
+                t('voice.result.reusedNote', { reused: result.reused, fresh: result.clipCount - result.reused })}
+              {result.skipped.length > 0 && t('voice.result.skippedNote', { count: result.skipped.length })}
+              {result.canceled &&
+                (mode === 'local' ? t('voice.result.canceledLocal') : t('voice.result.canceledCloud'))}
             </li>
           </ul>
           {result.abortedReason && (
@@ -273,50 +295,50 @@ function ResultCard() {
           )}
           {result.failures.length > 0 && (
             <div className="voice-result__failures">
-              <span className="voice-result__failures-title">{result.failures.length} 段失败：</span>
+              <span className="voice-result__failures-title">{t('voice.result.failuresTitle', { count: result.failures.length })}</span>
               {result.failures.slice(0, 3).map((failure) => (
                 <p key={failure.segmentId} className="voice-result__failure">
-                  第 {failure.index} 段：{failure.error}
+                  {t('voice.result.failureLine', { index: failure.index, error: failure.error })}
                 </p>
               ))}
               {result.failures.length > 3 && (
-                <p className="voice-result__failure">还有 {result.failures.length - 3} 段，原因同上一类</p>
+                <p className="voice-result__failure">
+                  {t('voice.result.moreFailures', { count: result.failures.length - 3 })}
+                </p>
               )}
             </div>
           )}
-          <p className="voice-result__scope">字幕与时间轴没有改动，这是一条独立的音轨。</p>
+          <p className="voice-result__scope">{t('voice.result.scopeNote')}</p>
         </>
       ) : (
         <>
-          <p className="voice-result__empty">{result.error || '一段都没合成成功，没有可以拼起来的音频。'}</p>
+          <p className="voice-result__empty">{result.error || t('voice.result.emptyError')}</p>
           {result.failures.length > 0 && (
             <div className="voice-result__failures">
               <span className="voice-result__failures-title">
-                {mode === 'local' ? '本机引擎回的原话：' : '接口回的原话：'}
+                {mode === 'local' ? t('voice.result.rawLocal') : t('voice.result.rawApi')}
               </span>
               <p className="voice-result__failure">{result.failures[0].error}</p>
             </div>
           )}
           <p className="voice-result__scope">
             {mode === 'local'
-              ? '本地这一档不看地址和 Key；引擎二进制、模型、音色编号三样里任何一样不对，都长这样。'
-              : `厂商、地址、Key、模型这四样里任何一样不对都长这样；${
-                  ttsVendorNeedsVoice(configProvider)
-                    ? `「${ttsVendorLabel(configProvider)}」还不收空音色——没填音色当场就拦下、不调接口，填了但这家不认这个音色也长这样。`
-                    : '音色是可选的，填了而这个模型不认，也是这一句。'
-                }`}
+              ? t('voice.result.scopeLocalFail')
+              : ttsVendorNeedsVoice(configProvider)
+                ? t('voice.result.scopeCloudFail', { vendor: ttsVendorLabel(configProvider) })
+                : t('voice.result.scopeCloudFailOptional')}
           </p>
         </>
       )}
 
       <div className="voice-studio__result-actions">
         <button className="settings-modal__cancel-btn" onClick={clearResult}>
-          清空
+          {t('voice.btn.clear')}
         </button>
         {track && (
           <button className="settings-modal__save-btn" onClick={() => void save()} disabled={saving}>
             <Download size={14} />
-            {saving ? '保存中…' : '保存配音轨'}
+            {saving ? t('voice.btn.saving') : t('voice.btn.saveTrack')}
           </button>
         )}
         {!track && (
@@ -324,11 +346,11 @@ function ResultCard() {
             className="settings-modal__save-btn"
             onClick={() => useSettingsModalStore.getState().open('tts')}
           >
-            去配音配置测连接
+            {t('voice.btn.testConfig')}
           </button>
         )}
       </div>
-      <p className="voice-studio__note">不保存的话，清空或重开一批就把这一版产物删掉。</p>
+      <p className="voice-studio__note">{t('voice.result.noSaveNote')}</p>
     </div>
   )
 }
@@ -348,6 +370,7 @@ function VendorVoiceInput(props: {
   disabled: boolean
   onChange: (value: string) => void
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
   const rows = useRef<(HTMLDivElement | null)[]>([])
@@ -441,7 +464,7 @@ function VendorVoiceInput(props: {
             >
               <code>{item.id}</code>
               {/* 复刻过的标一下：账号里的复刻音色与厂商系统音色在这一格里长得一样 */}
-              <span>{item.source === 'clone' ? `${item.name}（自己复刻）` : item.name}</span>
+              <span>{item.source === 'clone' ? `${item.name}${t('voice.voice.cloneTag')}` : item.name}</span>
             </div>
           ))}
         </div>
@@ -450,7 +473,80 @@ function VendorVoiceInput(props: {
   )
 }
 
+/**
+ * 段级音色那一栏（只有字幕来源有）。默认收起，标题上直接念「已点名几段」，
+ * 免得为一件多数批次用不上的事占掉整屏高度。
+ *
+ * 摆不摆由「这一档列不列得出候选」决定：本地档要 `speakers` 有数（引擎 /health 报的，
+ * 或那份钉死 sha256 的模型表回实测的 5 / 103），云端档要 `tts:voiceList` 读回来非空。
+ * 列不出还让人逐段手打，症状是**听不出来**的——300 段里打错一个字符，那一段就是一次白花的钱
+ * 加一条废音轨，而界面当时什么都没说。所以列不出就整栏收起，并在旁边写清为什么没有。
+ */
+function SegmentVoiceEditor(props: {
+  segments: { id: string; text: string }[]
+  options: { value: string; label: string }[]
+  overrides: Record<string, string>
+  onChange: (segmentId: string, voice: string) => void
+  disabled: boolean
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  // 只数「现在这份稿子里还在的段」：字幕段可能被删掉，账上留着的旧指向不该报成一个点名
+  const named = props.segments.filter((segment) => !!props.overrides[segment.id]).length
+
+  return (
+    <div className="voice-seg-voices">
+      <button
+        type="button"
+        className="voice-seg-voices__head"
+        onClick={() => setOpen((value) => !value)}
+        disabled={props.disabled}
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span>{t('voice.form.segVoiceLabel', { count: named })}</span>
+      </button>
+      {open && (
+        <div className="voice-seg-voices__list">
+          {props.segments.map((segment, index) => {
+            const named = props.overrides[segment.id] ?? ''
+            // 换过一次档（云端↔本地）或候选还没读回来时，账上留着的值可能已经不在列里。
+            // 把它原样列出来并标一句，比让 select 显示成空白强：空白会让人以为没点过名，
+            // 而合成时那个值是照发出去的。
+            const stale = !!named && !props.options.some((option) => option.value === named)
+            return (
+            <div className="voice-seg-voices__row" key={segment.id}>
+              <span className="voice-seg-voices__index">{index + 1}</span>
+              <span className="voice-seg-voices__text" title={segment.text}>
+                {segment.text}
+              </span>
+              <select
+                className="settings-form-select voice-seg-voices__select"
+                value={named}
+                onChange={(event) => props.onChange(segment.id, event.target.value)}
+                disabled={props.disabled}
+              >
+                <option value="">{t('voice.form.segVoiceFollow')}</option>
+                {props.options.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+                {stale && (
+                  <option value={named}>{`${named}${t('voice.form.segVoiceStale')}`}</option>
+                )}
+              </select>
+            </div>
+            )
+          })}
+          <p className="voice-seg-voices__note">{t('voice.form.segVoiceNote')}</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function VoiceStudio() {
+  const { t } = useI18n()
   // 声音复刻弹窗（#347）。开合只活在这一页：复刻那几格本来就不落盘，关窗也不取消已经发出去的请求
   const [cloneDialogOpen, setCloneDialogOpen] = useState(false)
   const source = useVoiceStudioStore((s) => s.source)
@@ -463,6 +559,8 @@ export function VoiceStudio() {
   const setEngine = useVoiceStudioStore((s) => s.setEngine)
   const speed = useVoiceStudioStore((s) => s.speed)
   const setSpeed = useVoiceStudioStore((s) => s.setSpeed)
+  const voiceOverrides = useVoiceStudioStore((s) => s.voiceOverrides)
+  const setVoiceOverride = useVoiceStudioStore((s) => s.setVoiceOverride)
   const mode = useVoiceStudioStore((s) => s.mode)
   const configModel = useVoiceStudioStore((s) => s.configModel)
   const configVoice = useVoiceStudioStore((s) => s.configVoice)
@@ -525,8 +623,8 @@ export function VoiceStudio() {
    * 摆在框里等于劝人照抄一个当场会被拦下的值。
    */
   const voicePlaceholder = voiceRequired
-    ? `「${vendorLabel}」的音色必填，例如 ${ttsVoiceExample(configProvider)}`
-    : configVoice || '留空＝不发这一项'
+    ? t('voice.voice.requiredPlaceholder', { vendor: vendorLabel, example: ttsVoiceExample(configProvider) })
+    : configVoice || t('voice.voice.emptyPlaceholder')
 
   /**
    * 音色那格的候选（#340）：只在厂商自己给「列音色」这条接口时才有东西，是刚才拿用户那把 Key
@@ -538,13 +636,25 @@ export function VoiceStudio() {
     (item, index) => vendorVoices.findIndex((other) => other.id === item.id) === index
   )
   const hasVendorVoices = vendorVoiceOptions.length > 0
+  /**
+   * 段级音色的候选（字幕来源才有那一栏）。列不出来就给 null，让那一栏自己收起：
+   * 本地档 `speakers === 0` 是「还不知道」而不是「只有一个」；云端那一份要 `tts:voiceList` 真读回非空。
+   * 收不起一栏的手输框比没有这一栏更坏——填错的代价是那一段白花钱，而当时界面什么都没说。
+   */
+  const segVoiceOptions = local
+    ? speakers > 0
+      ? sids.map((sid) => ({ value: sid, label: voiceSidLabel(sid) }))
+      : null
+    : hasVendorVoices
+      ? vendorVoiceOptions.map((item) => ({ value: item.id, label: item.name || item.id }))
+      : null
 
   /** 打开厂商那份系统音色列表；链接由主进程白名单把关，被拦下要说原因，不能静默无反应 */
   const openVoiceList = async () => {
     const api = getElectronAPI()
     if (!api) return
     const result = await api.openExternal(voiceListUrl)
-    if (!result.success) toast.error(`打开链接失败：${result.error}`)
+    if (!result.success) toast.error(t('voice.link.openFailed', { error: result.error ?? t('home.data.unknownReason') }))
   }
 
   return (
@@ -554,7 +664,7 @@ export function VoiceStudio() {
       <div className="voice-studio__grid">
         <section className="voice-studio__panel voice-studio__panel--form">
           <div className="voice-studio__body">
-            <div className="voice-studio__label">要配音的内容</div>
+            <div className="voice-studio__label">{t('voice.form.content')}</div>
 
             <div className="voice-studio__sources">
               <button
@@ -562,16 +672,18 @@ export function VoiceStudio() {
                 onClick={() => setSource('text')}
                 disabled={running}
               >
-                纯文本
+                {t('voice.form.sourceText')}
               </button>
               <button
                 className={`voice-source ${source === 'subtitle' ? 'active' : ''}`}
                 onClick={() => setSource('subtitle')}
                 disabled={running || subtitleQueue.length === 0}
-                title={subtitleQueue.length === 0 ? '先转写出一份稿子，才能按字幕时间轴铺' : undefined}
+                title={subtitleQueue.length === 0 ? t('voice.form.subtitleDisabledTip') : undefined}
               >
-                从转写带入
-                {subtitleQueue.length > 0 && <span className="voice-source__count">{subtitleQueue.length} 段</span>}
+                {t('voice.form.sourceSubtitle')}
+                {subtitleQueue.length > 0 && (
+                  <span className="voice-source__count">{t('voice.form.countBadge', { count: subtitleQueue.length })}</span>
+                )}
               </button>
             </div>
 
@@ -579,25 +691,47 @@ export function VoiceStudio() {
               <>
                 <textarea
                   className="voice-studio__input"
-                  placeholder="输入或粘贴要朗读的文本，长文会按句读切成多次调用。"
+                  placeholder={t('voice.form.textPlaceholder')}
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                   disabled={running}
                 />
                 <p className="voice-studio__hint">
-                  {text.trim() ? `${text.trim().length.toLocaleString()} 字` : '还没输入'}
-                  {callCount > 0 && ` · 会切成 ${callCount} 次调用`}
+                  {text.trim() ? t('voice.form.charCount', { count: text.trim().length.toLocaleString() }) : t('voice.form.noInput')}
+                  {callCount > 0 && t('voice.form.willCall', { count: callCount })}
                 </p>
               </>
             ) : (
-              <div className="voice-studio__readonly">
-                <div>
-                  共 <strong>{subtitleQueue.length}</strong> 段可配音，约{' '}
-                  <strong>{charCount.toLocaleString()}</strong> 字
+              <>
+                <div className="voice-studio__readonly">
+                  <div>
+                    <Trans
+                      k="voice.form.readyCounts"
+                      vars={{ count: subtitleQueue.length, chars: charCount.toLocaleString() }}
+                      bold={['count', 'chars']}
+                    />
+                  </div>
+                  {emptyCount > 0 && <div className="voice-studio__hint">{t('voice.form.emptySegments', { count: emptyCount })}</div>}
+                  <div className="voice-studio__hint">{t('voice.form.readonlyHint')}</div>
                 </div>
-                {emptyCount > 0 && <div className="voice-studio__hint">另外 {emptyCount} 段是空的，会被跳过。</div>}
-                <div className="voice-studio__hint">文字要改请回转写页编辑，这里按当前段落原样念。</div>
-              </div>
+                {/* 段级音色挂在字幕这一支：文稿那一份的段是按标点切出来的，段号会随正文改而漂移，
+                    把音色钉在一个会挪位置的序号上，用户下次进来对不上是哪一段 */}
+                {subtitleQueue.length > 0 &&
+                  (segVoiceOptions ? (
+                    <SegmentVoiceEditor
+                      segments={subtitleQueue}
+                      options={segVoiceOptions}
+                      overrides={voiceOverrides}
+                      onChange={setVoiceOverride}
+                      disabled={running}
+                    />
+                  ) : (
+                    // 有段可配音、却列不出候选时才说这一句；一段都没有时上面那句「共 0 段」已经把话讲完
+                    <p className="voice-studio__hint">
+                      {t(local ? 'voice.form.segVoiceNoLocal' : 'voice.form.segVoiceNoCloud')}
+                    </p>
+                  ))}
+              </>
             )}
 
             <div className="voice-studio__fields">
@@ -607,7 +741,7 @@ export function VoiceStudio() {
                   没有「只把模型换一下」这种半套状态。列表没读出来或只有一套时这个控件自己不出现。 */}
               {local ? (
                 <label className="voice-studio__field voice-studio__field--wide">
-                  <span className="voice-studio__label">配音模型</span>
+                  <span className="voice-studio__label">{t('voice.form.modelLabel')}</span>
                   <select
                     className="settings-form-select"
                     value={selectedEngine}
@@ -632,7 +766,7 @@ export function VoiceStudio() {
                 />
               )}
               <label className="voice-studio__field">
-                <span className="voice-studio__label">音色</span>
+                <span className="voice-studio__label">{t('voice.form.voiceLabel')}</span>
                 {local ? (
                   <select
                     className="settings-form-select"
@@ -666,7 +800,7 @@ export function VoiceStudio() {
                 )}
               </label>
               <label className="voice-studio__field">
-                <span className="voice-studio__label">倍速</span>
+                <span className="voice-studio__label">{t('voice.form.speedLabel')}</span>
                 <select
                   className="settings-form-select"
                   value={speed}
@@ -685,43 +819,61 @@ export function VoiceStudio() {
             <p className="voice-studio__hint">
               {local
                 ? speakers > 0
-                  ? `这一档有 ${speakers} 个音色，从 1 开始编号。上游没给名字，只能挨个试听来认。`
+                  ? t('voice.hint.localVoices', { count: speakers })
                   : // 只报数、不给出路：这一档的模型在不在盘上、能不能下载，这句话都猜不到，
                     // 写一条会被前置检查当场拦下的出路比不写更糟
-                    '这一档的音色总数还没报上来，所以现在只列得出默认那一个。'
+                    t('voice.hint.localUnknown')
                 : // 音色列表链接要内联在这段话里，所以云端这一支用 fragment；
-                  // 同一个 fragment 里相邻的孩子之间不能留裸换行——JSX 会把它折成一个空格，
-                  // 中文就成了「起效。 「MiniMax」」，所以每句各自包在一个 {} 里、同行接龙。
+                  // 相邻两个 `{}` 之间那行空白会被 JSX 整段丢掉（不是折成一个空格），
+                  // 于是中文读着正好、英文粘成 `shimmer).Leaving`——句间衔接一律用 sentenceGap()，
+                  // 它按当前语言给「中文不留白、英文留一格」，空格不进字典值。
                   <>
                     {voiceRequired
-                      ? `「${vendorLabel}」要音色才出声，填一个音色 id（例如 ${ttsVoiceExample(configProvider)}）。`
-                      : '能念哪些音色由服务商定，这一格手输（OpenAI 兼容常见的六个：alloy、echo、fable、onyx、nova、shimmer）。'}
+                      ? t('voice.hint.voiceRequired', {
+                          vendor: vendorLabel,
+                          example: ttsVoiceExample(configProvider),
+                        })
+                      : t('voice.hint.voiceOptional')}
+                    {sentenceGap()}
                     {/* 名单按「取到了什么」三分支，一句都不多说：取到了就说清候选是刚取的（复刻的也在里面），
                         这时再挂文档链接是重复；问了没问到就摆原因，出路是那一份链接；
                         这家根本没这条接口就只挂链接。写「这家没有音色名单」是谎：四家里只有 MiniMax 给接口。 */}
                     {hasVendorVoices ? (
-                      `边打边筛：${vendorVoiceOptions.length} 个候选刚从「${vendorLabel}」取来，标「自己复刻」的是你账号里的。`
+                      t('voice.hint.vendorCandidates', { count: vendorVoiceOptions.length, vendor: vendorLabel })
                     ) : (
                       <>
                         {/* 原因那句多半是接口原话（尾巴有没有标点不由这里定），先收一个句号再接下一句 */}
                         {vendorVoicesError
-                          ? `音色名单这次没取到：${vendorVoicesError.replace(/[。.！!？?]$/, '')}。`
+                          ? t('voice.hint.vendorListFailed', {
+                              reason: vendorVoicesError.replace(/[。.！!？?]$/, ''),
+                            }) + sentenceGap()
                           : ''}
                         {voiceListUrl ? (
-                          <>名单见<button className="voice-studio__link" onClick={openVoiceList}>系统音色列表</button>。</>
+                          <>
+                            {/* 衔接用的空格写在 JSX 里，不带进字典：字典值尾部的空格看不见，
+                                下一个编辑的人（或格式化工具）会顺手把它抹掉，英文就粘成一坨 */}
+                            {t('voice.hint.listSee')}{' '}
+                            <button className="voice-studio__link" onClick={openVoiceList}>
+                              {t('voice.hint.listLink')}
+                            </button>
+                            {t('voice.hint.listEnd')}
+                          </>
                         ) : (
                           ''
                         )}
                       </>
                     )}
+                    {sentenceGap()}
                     {/* 留空等于什么，先问这一家收不收空音色。反过来写就是说谎：1.1.0 把音色摘出方案后，
                         必填那两家的 `base.voice` 是空串，而设置根上那份旧名字多半属于别家。
                         这句要和「开始配音」当场拦下的那句（ttsConfigProblem）对得上。 */}
                     {voiceRequired
-                      ? `留空＝点「开始配音」会被当场拦下${configVoice ? `（设置里存的「${configVoice}」是别家名字）` : ''}。`
+                      ? configVoice
+                        ? t('voice.hint.emptyBlockedOther', { voice: configVoice })
+                        : t('voice.hint.emptyBlockedPlain')
                       : configVoice
-                        ? `留空＝用设置里存着的「${configVoice}」（只作用于这一批，不写回设置）。`
-                        : '留空＝请求里不发这一项，有的模型本来就不收。'}
+                        ? t('voice.hint.emptyUsesSaved', { voice: configVoice })
+                        : t('voice.hint.emptyOmits')}
                   </>}
             </p>
 
@@ -733,7 +885,7 @@ export function VoiceStudio() {
                 得在窗里摆出来，用户才知道这一趟真成了。 */}
             {!local && ttsVendorClonesVoices(configProvider) && (
               <div className="voice-studio__clone-entry">
-                <span className="voice-studio__label">声音复刻</span>
+                <span className="voice-studio__label">{t('voice.clone.title')}</span>
                 <button
                   className="settings-modal__cancel-btn"
                   onClick={() => {
@@ -743,12 +895,10 @@ export function VoiceStudio() {
                   }}
                 >
                   {cloning ? <Loader2 size={14} className="animate-spin" /> : <AudioLines size={14} />}
-                  {cloning ? '复刻进行中…' : '用自己的录音建一把音色'}
+                  {cloning ? t('voice.clone.busy') : t('voice.clone.startBtn')}
                 </button>
                 <span className="voice-studio__hint">
-                  {cloning
-                    ? '请求已经在对方那边跑了，关掉这扇窗不会取消它。建好了把那串音色 id 填进上面那格「音色」，不写回设置。'
-                    : '建好的音色填进上面那格「音色」，不写回设置。'}
+                  {cloning ? t('voice.clone.busyHint') : t('voice.clone.idleHint')}
                 </span>
               </div>
             )}
@@ -758,11 +908,11 @@ export function VoiceStudio() {
                   这一档一个都不读，说出去就是「你以为在用的那套其实没参与」 */}
               {!local && !showProfileSelect && currentProfile && (
                 <>
-                  配音方案 <code>{profileRowTitle('tts', currentProfile)}</code>
+                  {t('voice.cfg.profileLabel')} <code>{profileRowTitle('tts', currentProfile)}</code>
                   {' · '}
                 </>
               )}
-              {local ? '配音引擎：本地（在你这台电脑上跑，不调接口）' : '配音引擎：云端接口'}
+              {local ? t('voice.cfg.engineLocal') : t('voice.cfg.engineCloud')}
               {' · '}
               {local ? (
                 <code>{localTtsEngineLabel(selectedEngine)}</code>
@@ -770,10 +920,10 @@ export function VoiceStudio() {
                 <>
                   {/* 厂商也念出来：同一条网关地址后面接哪条路径、请求长什么样，都是它定的；
                       只看模型名认不出这一批要打到哪家去 */}
-                  厂商 <code>{vendorLabel}</code>
+                  {t('voice.cfg.vendorLabel')} <code>{vendorLabel}</code>
                   {' · '}
                   {/* 只有「当前使用那套的模型」这一份：页面上没有手输的覆盖，所以这里念的就是待会儿真发出去的那个 */}
-                  模型 <code>{configModel || '未填写'}</code>
+                  {t('voice.cfg.modelLabel')} <code>{configModel || t('voice.cfg.notFilled')}</code>
                 </>
               )}
               {/* 这句只在本地档说：它讲的是「本机那一档模型的权重不在盘上」，而云端档一个字都不读它。
@@ -782,14 +932,18 @@ export function VoiceStudio() {
               {local && !selectedPresent && (
                 <>
                   {' '}
-                  <span className="voice-studio__hint">{missingModelHint(selectedEngine)}（现在开跑会被拦下）</span>
+                  <span className="voice-studio__hint">
+                    {missingModelHint(selectedEngine)}
+                    {sentenceGap()}
+                    {t('voice.cfg.blocked')}
+                  </span>
                 </>
               )}
               <button
                 className="voice-studio__link"
                 onClick={() => useSettingsModalStore.getState().open('tts')}
               >
-                去配音配置
+                {t('voice.cfg.goConfig')}
               </button>
             </div>
 
@@ -801,34 +955,26 @@ export function VoiceStudio() {
             <div className="voice-studio__preview">
               <button className="settings-modal__cancel-btn" onClick={() => void previewOne()} disabled={previewing || running}>
                 <Volume2 size={14} />
-                {previewing ? '试听合成中…' : '试听第一句'}
+                {previewing ? t('voice.btn.previewing') : t('voice.btn.preview')}
               </button>
               {preview ? (
                 <audio className="voice-preview__audio" controls src={toMediaUrl(preview.filePath)} />
               ) : (
                 <span className="voice-studio__hint">
-                  {local
-                    ? '先听一句再整批跑：编号选错，重跑的是几十分钟的机器活儿。'
-                    : '先听一句再整批跑：音色不对跑完一整篇，烧的是额度。'}
+                  {local ? t('voice.hint.previewLocal') : t('voice.hint.previewCloud')}
                 </span>
               )}
             </div>
 
             <p className="voice-studio__cost">
-              {local ? (
-                <>
-                  本机合成 <strong>{callCount}</strong> 段（逐段串行，不调接口、不花钱）。第一次配音多花几秒：引擎要起来、模型要读进内存。
-                </>
-              ) : (
-                <>
-                  将调用 <strong>{callCount}</strong> 次接口（逐段串行，按服务商计费）。倍速是否生效由接口说了算，个别服务商只认固定档位。
-                </>
-              )}
+              {local
+                ? <Trans k="voice.cost.local" vars={{ count: callCount }} bold={['count']} />
+                : <Trans k="voice.cost.cloud" vars={{ count: callCount }} bold={['count']} />}
             </p>
 
             <button className="voice-studio__cta" onClick={() => void start()} disabled={running || callCount === 0}>
               <AudioLines size={16} />
-              {running ? '配音进行中…' : '开始配音'}
+              {running ? t('voice.btn.running') : t('voice.btn.start')}
             </button>
           </div>
         </section>
@@ -841,8 +987,8 @@ export function VoiceStudio() {
           ) : (
             <div className="voice-studio__placeholder">
               <AudioLines size={28} />
-              <span>合成后在这里播放和导出</span>
-              <span className="voice-studio__hint">一次一批：这一版产物在你清空或重开之前一直能听。</span>
+              <span>{t('voice.idle.title')}</span>
+              <span className="voice-studio__hint">{t('voice.idle.hint')}</span>
             </div>
           )}
         </section>

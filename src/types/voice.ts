@@ -12,6 +12,12 @@ export interface VoiceSegment {
   startTime: number
   endTime: number
   text: string
+  /**
+   * 段级音色：这一段用哪个音色，留空＝跟随设置里那一个。本地档填的是 sid（'0'、'1'…），
+   * 云端档填的是厂商音色 id。取值合不合法由主进程在**花钱之前**逐段判（见 ttsService），
+   * 判不过只废那一段并报名字，绝不静默退回全局——退回了用户听到的就不是他点名的那个音色了。
+   */
+  voice?: string
 }
 
 /** 进度推送：index/total 是真实段号，不做假百分比 */

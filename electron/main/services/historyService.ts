@@ -24,6 +24,8 @@ import { randomUUID } from 'node:crypto'
 import { rename, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { logger } from './logger'
+// 账本回给界面的那几句（`{ok,error}` 与 `{items,error}`）在生成这一站按界面语言取（#256）。键住在 main.ts 那片，本片不重复登记。
+import { t } from '../../../src/i18n/core'
 import {
   atomicCopy,
   atomicWriteBytes,
@@ -97,6 +99,11 @@ export interface VoiceDetail {
   engine: string
   model: string
   voice: string
+  /**
+   * 这一批里有几段用了点名指定的音色（0/undefined＝全批就是上面那一个）。
+   * 可选的理由跟 `reusedCount` 一样：老账本没这一维，读出来是 undefined，不能当 0 显示成「没用过」。
+   */
+  voiceVariants?: number
   speed: number
   /** 这一段数成了的；界面把它跟 queueTotal 一起摆，「跑了 12/300 段」一眼就能看出来是没配完 */
   clips: number
@@ -266,6 +273,7 @@ async function loadRows(): Promise<unknown[] | null> {
     }
     const rows = Array.isArray(doc.records) ? doc.records : null
     if (!rows) {
+      // 这一句只进 app.log（setAside 里那条 logger.warn 的 detail），界面上从不出现，按 #256 口径留中文
       await setAside('records 那一列不是一个列表')
       cache = []
       return cache
@@ -434,15 +442,18 @@ export async function addHistoryRecord(input: NewHistoryRecord): Promise<boolean
  * 「拿不到这本账」要说得出的一句话。三种原因（读不动、内容解不开又改不动名、它比这一版新）
  * 在界面上是同一件事：别改它。具体是哪一种在 app.log 里那三条各有的话里说得更准，
  * 这一句只负责不再把「读不出来」演成「你还没跑过作业」。
+ * 原来是一句模块级常量：语言要到读设置那一刻才写进 core，常量会把缺档中文冻住，所以改成现取。
  */
-const UNREADABLE = '历史记录现在读不出来，先别改它（详情看应用日志）'
+function UNREADABLE(): string {
+  return t('main.history.unreadable')
+}
 
 /** 列出来给界面。看不懂的行不显示，但也不会被改写掉 */
 export async function listHistory(): Promise<HistoryListResult> {
   try {
     const rows = await loadRows()
     // null 是「拿不到」，不是「没有」——这一格一旦被折成 []，界面就开始替用户记不起他跑过什么
-    if (!rows) return { items: null, error: UNREADABLE }
+    if (!rows) return { items: null, error: UNREADABLE() }
     const records = rows.map(toRecord).filter((row): row is HistoryRecord => row !== null)
     records.sort(byNewest)
     const items: HistoryItem[] = []
@@ -468,7 +479,7 @@ export async function listHistory(): Promise<HistoryListResult> {
     return { items, error: null }
   } catch (err) {
     logger.warn(TAG, 'List failed', { detail: errnoDetail(err) })
-    return { items: null, error: UNREADABLE }
+    return { items: null, error: UNREADABLE() }
   }
 }
 
@@ -485,9 +496,9 @@ export async function keepHistory(id: string, draftText?: string): Promise<Histo
   try {
     return await runExclusive(async () => {
       const rows = await loadRows()
-      if (!rows) return { ok: false, error: '历史记录读不出来，先别改它' }
+      if (!rows) return { ok: false, error: t('main.history.readFail') }
       const index = rows.findIndex((row) => toRecord(row)?.id === id)
-      if (index < 0) return { ok: false, error: '这条记录已经不在了' }
+      if (index < 0) return { ok: false, error: t('main.history.gone') }
       const record = toRecord(rows[index]) as HistoryRecord
       const kept = { ...record.kept }
       let wrote = false
@@ -502,7 +513,7 @@ export async function keepHistory(id: string, draftText?: string): Promise<Histo
           kept.product = name
           wrote = true
         } else {
-          missed = '原件已经被清掉了（临时目录只保 24 小时），只能重跑一次'
+          missed = t('main.history.sourceCleaned')
         }
       }
       // 正文只在这一刻从渲染层手里过桥：记账的时候它从没在盘上待过——那是「全文按需」这句的全部含义。
@@ -513,7 +524,7 @@ export async function keepHistory(id: string, draftText?: string): Promise<Histo
         wrote = true
       }
 
-      if (!wrote) return { ok: false, error: missed ?? '这一条没有可以留住的东西' }
+      if (!wrote) return { ok: false, error: missed ?? t('main.history.nothingToKeep') }
       const next = [...rows]
       next[index] = { ...record, kept }
       await writeRows(next)
@@ -523,7 +534,7 @@ export async function keepHistory(id: string, draftText?: string): Promise<Histo
     })
   } catch (err) {
     logger.warn(TAG, 'Keep failed', { detail: errnoDetail(err) })
-    return { ok: false, error: '这份东西没能留住' }
+    return { ok: false, error: t('main.history.keepFailed') }
   }
 }
 
@@ -532,9 +543,9 @@ export async function dropHistoryCopies(id: string): Promise<HistoryResult> {
   try {
     return await runExclusive(async () => {
       const rows = await loadRows()
-      if (!rows) return { ok: false, error: '历史记录读不出来，先别改它' }
+      if (!rows) return { ok: false, error: t('main.history.readFail') }
       const index = rows.findIndex((row) => toRecord(row)?.id === id)
-      if (index < 0) return { ok: false, error: '这条记录已经不在了' }
+      if (index < 0) return { ok: false, error: t('main.history.gone') }
       const record = toRecord(rows[index]) as HistoryRecord
       // 副本只有产物与稿子两份，都在 keep/<id>/ 这一层下面，连目录一起收掉才不留空壳
       await rm(keepDir(record.id), { recursive: true, force: true }).catch(() => {})
@@ -546,7 +557,7 @@ export async function dropHistoryCopies(id: string): Promise<HistoryResult> {
     })
   } catch (err) {
     logger.warn(TAG, 'Drop copies failed', { detail: errnoDetail(err) })
-    return { ok: false, error: '没能清掉这份副本' }
+    return { ok: false, error: t('main.history.unkeepFailed') }
   }
 }
 
@@ -559,9 +570,9 @@ export async function deleteHistoryRecord(id: string): Promise<HistoryResult> {
   try {
     return await runExclusive(async () => {
       const rows = await loadRows()
-      if (!rows) return { ok: false, error: '历史记录读不出来，先别改它' }
+      if (!rows) return { ok: false, error: t('main.history.readFail') }
       const record = toRecord(rows.find((row) => toRecord(row)?.id === id))
-      if (!record) return { ok: false, error: '这条记录已经不在了' }
+      if (!record) return { ok: false, error: t('main.history.gone') }
       await rm(keepDir(record.id), { recursive: true, force: true }).catch(() => {})
       const next = rows.filter((row) => toRecord(row)?.id !== record.id)
       await writeRows(next)
@@ -570,7 +581,7 @@ export async function deleteHistoryRecord(id: string): Promise<HistoryResult> {
     })
   } catch (err) {
     logger.warn(TAG, 'Delete failed', { detail: errnoDetail(err) })
-    return { ok: false, error: '这条记录没删掉' }
+    return { ok: false, error: t('main.history.deleteFailed') }
   }
 }
 
@@ -585,13 +596,13 @@ export async function resolveHistoryKeptFile(
   id: string
 ): Promise<{ path: string | null; error: string | null }> {
   const rows = await loadRows()
-  if (!rows) return { path: null, error: UNREADABLE }
+  if (!rows) return { path: null, error: UNREADABLE() }
   const record = toRecord(rows.find((row) => toRecord(row)?.id === id))
-  if (!record) return { path: null, error: '这条记录已经不在了' }
+  if (!record) return { path: null, error: t('main.history.gone') }
   const name = record.kept.product ?? record.kept.draft
-  if (!name) return { path: null, error: '这一条还没有留住的副本' }
+  if (!name) return { path: null, error: t('main.history.noKeptCopy') }
   const path = keepFile(record.id, name)
-  if (!(await exists(path))) return { path: null, error: '留住的副本已经不在盘上了' }
+  if (!(await exists(path))) return { path: null, error: t('main.history.copyOffDisk') }
   return { path, error: null }
 }
 

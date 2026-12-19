@@ -34,6 +34,8 @@ import { join, basename } from 'node:path'
 import { mkdir, rm, writeFile, stat, readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { logger } from './logger'
+// 相对路径：electron 的构建入口没有 `@` 别名，tsconfig.electron.json 的 lib 也无 DOM（见 guard.ts 同款注释）
+import { t } from '../../../src/i18n/core'
 import { probeFile, resolveFfmpegBinary } from './audioProcessor'
 import { terminateWithEscalation, KILL_GRACE_MS } from './childKill'
 import {
@@ -125,24 +127,32 @@ const SPEECH_TIMEOUT_MS = 60_000
  * 本地档只问本地档会坏的那件事：它没有 Key、没有模型名、也没有接口地址，
  * 唯一能从云端那档带坏的字段是音色——界面切了引擎，配置里留着的还可能是 `alloy`。
  */
-export function ttsConfigProblem(config: TTSConfig): string | null {
+/**
+ * 只判「音色」那一格。全局那份在开工前由 `ttsConfigProblem` 判过，段级覆盖要的是同一套判式，
+ * 但不该把「Key 没填」「模型没填」在每一段上再报一遍——那会把一句真原因演成 300 句废话。
+ */
+function voiceProblem(config: TTSConfig): string | null {
   if (config.engine === 'local') {
-    if (parseLocalTtsSid(config.voice) === null) {
-      return `本地配音的音色要选配音页「音色」里的那一项，当前是「${config.voice || '空'}」。在这一格重选一个编号即可`
-    }
-    return null
-  }
-  if (!config.apiKey) return '未配置 API Key，请在「设置 → 配音配置」中填写（留空则沿用校对配置那把）'
-  if (ttsVendorNeedsModel(config.vendor) && !config.model) {
-    return '未配置配音模型，请在「设置 → 配音配置」里点那一行的「编辑」，在弹窗里填「配音模型」并保存'
+    return parseLocalTtsSid(config.voice) === null
+      ? t('main.tts.voiceBadLocal', { voice: config.voice || t('main.tts.emptyWord') })
+      : null
   }
   if (ttsVendorNeedsVoice(config.vendor) && !config.voice) {
     // 1.1.0 的口径是「音色不做强校验」，那句只对不收音色的模型成立。MiniMax、阿里云百炼和豆包
     // 把音色列成必填，空着发过去只会得到一句对面的原话（而且多半不说是哪一格），
     // 所以在花钱之前先点名这一格；OpenAI 兼容那档继续留空可跑。
-    return `${TTS_VENDOR_NAMES[config.vendor]} 必须有音色才能配音。在配音页的「音色」那一格填一个音色 id（这一家的音色表以对方文档为准）`
+    return t('main.tts.voiceRequired', { vendor: TTS_VENDOR_NAMES[config.vendor] })
   }
   return null
+}
+
+export function ttsConfigProblem(config: TTSConfig): string | null {
+  if (config.engine === 'local') return voiceProblem(config)
+  if (!config.apiKey) return t('main.tts.keyMissing')
+  if (ttsVendorNeedsModel(config.vendor) && !config.model) {
+    return t('main.tts.modelMissing')
+  }
+  return voiceProblem(config)
 }
 
 /**
@@ -192,7 +202,7 @@ export async function synthesizeSpeech(
   tempDir: string
 ): Promise<SynthesizedClip> {
   const trimmed = text.trim()
-  if (!trimmed) throw new Error('这段文本是空的，没什么可以合成的')
+  if (!trimmed) throw new Error(t('main.tts.emptyText'))
 
   const problem = ttsConfigProblem(config)
   if (problem) throw new Error(problem)
@@ -227,18 +237,18 @@ export async function synthesizeSpeech(
     audio = await readSpeechAudio(config.vendor, request, response, controller.signal)
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`配音请求 ${SPEECH_TIMEOUT_MS / 1000} 秒没响应，已中断`)
+      throw new Error(t('main.tts.noAnswer', { sec: SPEECH_TIMEOUT_MS / 1000 }))
     }
     // 适配层的原话已经是「发生了什么 + 能改哪一格」，再套一层「请求没能发出去」就把它埋了
     if (err instanceof TtsVendorError) throw err
     // fetch 本身抛的是 TypeError（DNS/断网/TLS），原样吐出来用户至少能认出是网络问题
-    throw new Error(`配音请求没能发出去：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(t('main.tts.sendFail', { reason: err instanceof Error ? err.message : String(err) }))
   } finally {
     clearTimeout(timer)
   }
 
   const bytes = audio.bytes
-  if (bytes.length === 0) throw new Error('配音接口返回了 0 字节音频')
+  if (bytes.length === 0) throw new Error(t('main.tts.zeroBytes'))
   // 服务商报回来的计费口径（百炼按字数）只进日志：界面上那笔账按段数算，两者对不上号
   if (audio.note) logger.debug('TTS', 'vendor returned a billing note', { note: audio.note, ...tierForLog(config) })
 
@@ -300,7 +310,7 @@ const VOICE_LIST_TIMEOUT_MS = 15_000
 export async function listVendorVoices(config: TTSConfig): Promise<VendorVoice[]> {
   if (!ttsVendorListsVoices(config.vendor)) return []
   if (!config.apiKey.trim()) {
-    throw new Error(`${TTS_VENDOR_NAMES[config.vendor]} 的音色名单要用配置里那把 Key 才取得到，现在这一格是空的`)
+    throw new Error(t('main.tts.listNoKey', { vendor: TTS_VENDOR_NAMES[config.vendor] }))
   }
   const request = buildVoiceListRequest(config.vendor, { apiBase: config.apiBase, apiKey: config.apiKey })
   let response: Response
@@ -313,9 +323,9 @@ export async function listVendorVoices(config: TTSConfig): Promise<VendorVoice[]
     })
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw new Error(`取音色名单 ${VOICE_LIST_TIMEOUT_MS / 1000} 秒没响应，已中断`)
+      throw new Error(t('main.tts.listTimeout', { sec: VOICE_LIST_TIMEOUT_MS / 1000 }))
     }
-    throw new Error(`取音色名单的请求没能发出去：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(t('main.tts.listFailSend', { reason: err instanceof Error ? err.message : String(err) }))
   }
   const voices = await readVoiceList(config.vendor, request, response)
   // 名单里是音色 id 与名字，不带 Key；地址只记到域名那层，与其余 TTS 日志同一口径
@@ -352,9 +362,9 @@ async function cloneFetch(step: string, url: string, init: RequestInit): Promise
     return response
   } catch (err) {
     if (err instanceof Error && err.name === 'TimeoutError') {
-      throw new Error(`${step} ${VOICE_CLONE_TIMEOUT_MS / 1000} 秒没响应，已中断`)
+      throw new Error(t('main.tts.stepTimeout', { step, sec: VOICE_CLONE_TIMEOUT_MS / 1000 }))
     }
-    throw new Error(`${step}的请求没能发出去：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(t('main.tts.stepSendFail', { step, reason: err instanceof Error ? err.message : String(err) }))
   }
 }
 
@@ -381,13 +391,13 @@ export async function cloneVoice(
   input: { filePath: string; name: string }
 ): Promise<VoiceCloneResult> {
   if (config.engine === 'local') {
-    throw new Error('本地配音没有「复刻音色」这一说：本机能念的是模型自带的那些编号，换嗓子要换模型档')
+    throw new Error(t('main.tts.cloneNoLocal'))
   }
   if (!ttsVendorClonesVoices(config.vendor)) {
-    throw new Error(`${TTS_VENDOR_NAMES[config.vendor]} 不支持在应用里复刻音色`)
+    throw new Error(t('main.tts.cloneUnsupported', { vendor: TTS_VENDOR_NAMES[config.vendor] }))
   }
   if (!config.apiKey.trim()) {
-    throw new Error(`${TTS_VENDOR_NAMES[config.vendor]} 的复刻要用配音方案里那把 Key，现在这一格是空的`)
+    throw new Error(t('main.tts.cloneNoKey', { vendor: TTS_VENDOR_NAMES[config.vendor] }))
   }
   const spec = ttsVendorCloneSpec(config.vendor)
   const fileName = basename(input.filePath)
@@ -395,7 +405,9 @@ export async function cloneVoice(
   try {
     bytes = await readFile(input.filePath)
   } catch (err) {
-    throw new Error(`这段音频没能读出来（${fileName}）：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(
+      t('main.tts.audioReadFail', { file: fileName, reason: err instanceof Error ? err.message : String(err) })
+    )
   }
   const problem = voiceCloneProblem(config.vendor, { name: input.name, fileName, bytes: bytes.length })
   if (problem) throw new Error(problem)
@@ -406,14 +418,14 @@ export async function cloneVoice(
     // 两步的那一家（MiniMax）：先拿 file_id，再把它与自己起的 voice_id 绑起来。
     // 第一步失败就别走第二步——带着一个不存在的 file_id 去复刻，对方回的那句和「音频不合格」长得一样
     const upload = buildVoiceCloneUploadRequest(config.vendor, { ...base, fileName, bytes })
-    const uploadResponse = await cloneFetch('上传复刻音频', upload.url, {
+    const uploadResponse = await cloneFetch(t('main.tts.cloneStepUpload'), upload.url, {
       method: 'POST',
       headers: upload.headers,
       body: upload.form,
     })
     const fileId = await readVoiceCloneUpload(config.vendor, upload, uploadResponse)
     const request = buildVoiceCloneRequest(config.vendor, { ...base, name: input.name, model: config.model, fileId })
-    const response = await cloneFetch('复刻音色', request.url, {
+    const response = await cloneFetch(t('main.tts.cloneStepClone'), request.url, {
       method: 'POST',
       headers: request.headers,
       body: request.body,
@@ -428,7 +440,7 @@ export async function cloneVoice(
       fileName,
       bytes,
     })
-    const response = await cloneFetch('复刻音色', request.url, {
+    const response = await cloneFetch(t('main.tts.cloneStepClone'), request.url, {
       method: 'POST',
       headers: request.headers,
       body: request.body,
@@ -447,6 +459,8 @@ export interface TTSSegmentInput {
   startTime: number
   endTime: number
   text: string
+  /** 段级音色；不给/空串＝跟随这一趟的全局音色。见 synthesizeSegments 里 `segConfig` 那一段 */
+  voice?: string
 }
 
 export type TTSStage = 'synthesizing' | 'reused' | 'skipped' | 'failed' | 'assembling' | 'done'
@@ -496,6 +510,11 @@ export interface TTSBatchResult {
   canceled: boolean
   /** 中途整体停下来的原因（连续失败熔断这类），null 表示没熔断 */
   abortedReason: string | null
+  /**
+   * 这一批实际用了几个不同的段级音色（0＝全批跟全局那一个）。给历史记录那一行说实话用，
+   * 也顺手回给界面；可选是因为空账目那条早退分支没有段可数。
+   */
+  voiceVariants?: number
 }
 
 interface BatchJob {
@@ -577,11 +596,17 @@ export async function synthesizeSegments(
   let abortedReason: string | null = null
   let consecutiveFailures = 0
 
+  // 段级音色用了几个不同的值（没指定的段不算）。没有这一列，「这批听起来不像同一个人」就只能猜用户填没填过
+  const voiceVariants = new Set(
+    segments.map((segment) => (typeof segment.voice === 'string' ? segment.voice.trim() : '')).filter(Boolean)
+  ).size
+
   logger.info('TTS', 'Batch started', {
     jobId,
     total,
     ...tierForLog(config),
     voice: config.voice,
+    voiceVariants,
   })
 
   // 先把 jobId 推下去：第一段在慢网里能飞几十秒，界面那时候就已经想给用户一个能按的「取消」了
@@ -597,14 +622,32 @@ export async function synthesizeSegments(
 
     if (!segment.text.trim()) {
       skipped.push(segment.id)
-      onProgress({ jobId, stage: 'skipped', index, total, segmentId: segment.id, note: '空段落，未调用接口' })
+      onProgress({ jobId, stage: 'skipped', index, total, segmentId: segment.id, note: t('main.tts.skipEmpty') })
       continue
     }
 
     // #362：这一句、这一套「怎么念」的参数已经念过一次，就直接用那条旧音频——不再调接口、不再花钱。
     // 作废判据全在 clipFingerprint 里（换厂商/模型/音色/倍速/引擎都换键），这里只管命中与回收。
-    const ext = clipFormat(config)
-    const fingerprint = clipFingerprint(config, segment.text)
+    //
+    // 段级音色（`segment.voice`）只换 voice 这一维，厂商/模型/倍速/引擎仍跟全局那份。
+    // 顺序是「先判形状再查缓存再花钱」：一个打错的 sid 若先撞上缓存，就会把上一版正确音色的
+    // 旧音频当成这一段的答案放出去——缓存键里有 voice，判式却没跑，等于用缓存替用户兜住一个错值。
+    const override = typeof segment.voice === 'string' ? segment.voice.trim() : ''
+    const segConfig = override && override !== config.voice ? { ...config, voice: override } : config
+    const segProblem = segConfig === config ? null : voiceProblem(segConfig)
+    if (segProblem) {
+      failures.push({ segmentId: segment.id, index, error: segProblem })
+      consecutiveFailures++
+      onProgress({ jobId, stage: 'failed', index, total, segmentId: segment.id, note: segProblem })
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        abortedReason = t('main.tts.abortedReason', { count: consecutiveFailures, reason: segProblem })
+        logger.error('TTS', 'Batch aborted on consecutive failures', { jobId, index, message: segProblem })
+        break
+      }
+      continue
+    }
+    const ext = clipFormat(segConfig)
+    const fingerprint = clipFingerprint(segConfig, segment.text)
     const cached = await lookupCachedClip(fingerprint, ext)
     if (cached) {
       let duration = cached.meta?.duration ?? 0
@@ -632,7 +675,7 @@ export async function synthesizeSegments(
     }
 
     try {
-      const clip = await synthesizeSpeech(segment.text, config, tempDir)
+      const clip = await synthesizeSpeech(segment.text, segConfig, tempDir)
       // 收进缓存是把这条音频搬出临时目录，往后拼接读的就是缓存里这一份；
       // 搬不动时 storeClip 原样回临时路径——这一批照旧成，只是下一轮没得复用（缓存永远不该让配音失败）。
       const kept = await storeClip(clip.filePath, fingerprint, ext, {
@@ -659,7 +702,7 @@ export async function synthesizeSegments(
       if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
         // 这句原来写的是「连续 N 段」——#362 之后缓存命中既不重置也不累加这个计数器，
         // 「连续」就不一定成立了（失败一段、命中一段交替出现也会攒到 3），说「累计」才是真话。
-        abortedReason = `累计 ${consecutiveFailures} 段合成失败，已停止整批（最后一条原因：${message}）`
+        abortedReason = t('main.tts.abortedReason', { count: consecutiveFailures, reason: message })
         logger.error('TTS', 'Batch aborted on consecutive failures', { jobId, index, message })
         break
       }
@@ -684,7 +727,7 @@ export async function synthesizeSegments(
 
   return {
     job,
-    result: { jobId, tempDir, clips, failures, skipped, canceled: job.canceled, abortedReason },
+    result: { jobId, tempDir, clips, failures, skipped, canceled: job.canceled, abortedReason, voiceVariants },
   }
 }
 
@@ -818,12 +861,7 @@ function runFfmpeg(args: string[]): Promise<void> {
       terminateWithEscalation(child, KILL_GRACE_MS, 'ffmpeg concat')
       if (settled) return
       settled = true
-      reject(
-        new Error(
-          `配音轨拼接卡住了（超过 ${FFMPEG_CALL_TIMEOUT_MS / 60_000} 分钟没有结束），已中止。` +
-            '可以重试一次；若反复卡在同一步，说明某一段的音频文件本身有问题'
-        )
-      )
+      reject(new Error(t('main.tts.assembleTimeout', { min: FFMPEG_CALL_TIMEOUT_MS / 60_000 })))
     }, FFMPEG_CALL_TIMEOUT_MS)
     timer.unref()
     child.stderr.on('data', (chunk) => {
@@ -833,7 +871,7 @@ function runFfmpeg(args: string[]): Promise<void> {
       clearTimeout(timer)
       if (settled) return
       settled = true
-      reject(new Error(`没能启动 ffmpeg：${err.message}`))
+      reject(new Error(t('main.tts.ffmpegSpawnFail', { reason: err.message })))
     })
     child.on('close', (code) => {
       clearTimeout(timer)
@@ -843,7 +881,11 @@ function runFfmpeg(args: string[]): Promise<void> {
         resolve()
         return
       }
-      reject(new Error(`配音轨拼接失败（ffmpeg 退出码 ${code}）：${stderr.trim().slice(-300) || '没有任何输出'}`))
+      reject(
+        new Error(
+          t('main.tts.ffmpegFailed', { code: String(code), detail: stderr.trim().slice(-300) || t('main.tts.noStderr') })
+        )
+      )
     })
   })
 }
@@ -936,7 +978,7 @@ async function toMeasuredPcm(clip: TTSClip, index: number, tempDir: string): Pro
  * 超出命令行字符预算时先分块落无损 WAV、最后只把块串起来——多一道无损封装，不多一次有损转码。
  */
 async function assembleVoiceTrack(clips: TTSClip[], tempDir: string): Promise<VoiceTrack> {
-  if (clips.length === 0) throw new Error('一段都没合成成功，没有可以拼起来的音频')
+  if (clips.length === 0) throw new Error(t('main.tts.noClips'))
 
   const measured: TTSClip[] = []
   for (let index = 0; index < clips.length; index++) {
@@ -1004,7 +1046,7 @@ async function assembleVoiceTrack(clips: TTSClip[], tempDir: string): Promise<Vo
  */
 export async function composeVoiceTrack(jobId: string, clips: TTSClip[]): Promise<VoiceTrack> {
   const job = batchJobs.get(jobId)
-  if (!job) throw new Error('这批配音任务已经不在了，请重新发起')
+  if (!job) throw new Error(t('main.tts.jobGone'))
   const track = await assembleVoiceTrack(clips, job.tempDir)
   voiceTracks.set(jobId, track)
   return track

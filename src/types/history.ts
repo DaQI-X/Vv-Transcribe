@@ -44,6 +44,8 @@ export interface VoiceDetail {
   pushedCount: number
   /** 其中几段复用缓存的旧音频、没再调接口（#362）。1.1.4 之前的记录没有这一维，读出来是 undefined，别当成 0 */
   reusedCount?: number
+  /** 有几段的音色是点名指定的（段级音色）。同 `reusedCount`：老记录没这一维，undefined 不等于 0 */
+  voiceVariants?: number
 }
 
 export type HistoryDetail = TranscribeDetail | DownloadDetail | VoiceDetail
